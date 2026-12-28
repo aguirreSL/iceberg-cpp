@@ -38,6 +38,14 @@ public:
 
     void setClockwise(bool clockwise);
 
+    /// False draws the loudspeakers alone: no source, no lit pair (the
+    /// room page, where there is no source to place).
+    void setSourceVisible(bool visible);
+
+    /// One loudspeaker drawn lit, by its ring index (the one a test plays
+    /// on); -1 for none.
+    void setHighlight(int ring_index);
+
     /// The slot's programmed path, drawn as a spiral from the
     /// outside in (start to end) so its direction and turns show; empty
     /// draws none.
@@ -54,6 +62,8 @@ private:
 
     double angle_deg_ = 0.0;
     bool clockwise_ = false;
+    bool show_source_ = true;
+    int highlight_ = -1;
     std::vector<double> ring_deg_;
     std::vector<int>    active_indices_;   // indices into ring_deg_
     std::vector<iceberg::rendering::TrajectoryPoint> trajectory_;

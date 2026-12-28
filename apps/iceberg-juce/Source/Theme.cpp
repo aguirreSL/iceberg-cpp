@@ -17,18 +17,22 @@ Palette make_dark() {
     p.field          = rgb(28, 30, 36);
     p.row_alt        = rgb(32, 34, 40);
     p.status         = rgb(22, 24, 30);
-    p.outline        = rgb(54, 58, 66);
+    p.outline        = rgb(84, 89, 100);
     p.button_off     = rgb(58, 60, 68);
+    p.segment_on     = rgb(98, 102, 114);
+    p.segment_on_text = rgb(236, 238, 242);
     p.text           = rgb(220, 222, 226);
     p.text_dim       = rgb(180, 184, 192);
     p.text_faint     = rgb(160, 164, 172);
     p.placeholder    = rgb(110, 114, 122);
     p.message        = rgb(200, 204, 212);
-    p.row_selected   = rgb(58, 78, 120);
+    p.row_selected   = rgb(44, 58, 92);
     p.row_playing    = rgb(40, 110, 110);
     p.playing_marker = rgb(120, 230, 200);
     p.good           = rgb(96, 200, 120);
     p.warn           = rgb(220, 180, 80);
+    p.good_text      = p.good;
+    p.warn_text      = p.warn;
     p.busy           = rgb(240, 210, 100);
     p.idle           = rgb(120, 124, 132);
     p.error          = rgb(240, 110, 100);
@@ -53,23 +57,27 @@ Palette make_dark() {
 // keep their contrast on white.
 Palette make_light() {
     Palette p;
-    p.window         = rgb(226, 229, 234);
-    p.panel          = rgb(242, 243, 246);
+    p.window         = rgb(222, 226, 232);
+    p.panel          = rgb(244, 245, 248);
     p.field          = rgb(255, 255, 255);
     p.row_alt        = rgb(234, 237, 241);
     p.status         = rgb(220, 223, 228);
-    p.outline        = rgb(190, 195, 203);
-    p.button_off     = rgb(214, 218, 224);
+    p.outline        = rgb(160, 166, 176);
+    p.button_off     = rgb(208, 212, 219);
+    p.segment_on     = rgb(255, 255, 255);
+    p.segment_on_text = rgb(28, 30, 36);
     p.text           = rgb(28, 30, 36);
     p.text_dim       = rgb(74, 79, 88);
     p.text_faint     = rgb(96, 101, 110);
     p.placeholder    = rgb(150, 154, 162);
     p.message        = rgb(52, 56, 64);
-    p.row_selected   = rgb(196, 212, 240);
+    p.row_selected   = rgb(218, 228, 246);
     p.row_playing    = rgb(184, 228, 220);
     p.playing_marker = rgb(20, 140, 110);
     p.good           = rgb(40, 150, 70);
     p.warn           = rgb(196, 140, 20);
+    p.good_text      = rgb(22, 116, 48);
+    p.warn_text      = rgb(138, 92, 0);
     p.busy           = rgb(210, 170, 40);
     p.idle           = rgb(140, 145, 153);
     p.error          = rgb(200, 50, 45);
@@ -98,10 +106,34 @@ const Palette* current = &kDark;
 
 const Palette& theme() { return *current; }
 
+void style_primary(juce::TextButton& button) {
+    const Palette& p = theme();
+    button.setColour(juce::TextButton::buttonColourId, p.ls_lit);
+    button.setColour(juce::TextButton::textColourOffId, p.ls_number);
+}
+
+void paint_card(juce::Graphics& g, juce::Rectangle<int> bounds) {
+    if (bounds.isEmpty()) return;
+    const Palette& p = theme();
+    const auto r = bounds.toFloat();
+    g.setColour(p.panel);
+    g.fillRoundedRectangle(r, 8.0f);
+    g.setColour(p.outline.withAlpha(0.6f));
+    g.drawRoundedRectangle(r.reduced(0.5f), 8.0f, 1.0f);
+}
+
 void apply_theme(bool dark, juce::LookAndFeel_V4& lnf) {
     current = dark ? &kDark : &kLight;
     lnf.setColourScheme(dark ? juce::LookAndFeel_V4::getDarkColourScheme()
                              : juce::LookAndFeel_V4::getLightColourScheme());
+    // The scheme's own highlight is not this palette's: sliders take the
+    // accent, and a toggle that is on the neutral segment.
+    const Palette& p = *current;
+    lnf.setColour(juce::Slider::trackColourId, p.ls_lit);
+    lnf.setColour(juce::Slider::thumbColourId, p.ls_lit);
+    lnf.setColour(juce::Slider::backgroundColourId, p.outline.withAlpha(0.5f));
+    lnf.setColour(juce::TextButton::buttonOnColourId, p.segment_on);
+    lnf.setColour(juce::TextButton::textColourOnId, p.segment_on_text);
 }
 
 }  // namespace iceberg::juce_app

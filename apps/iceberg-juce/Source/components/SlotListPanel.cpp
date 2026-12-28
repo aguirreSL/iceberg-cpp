@@ -10,7 +10,16 @@ namespace {
 // Drag source ID; the only drag-drop source from this panel is a row
 // index. Constant prevents collision with future drag sources.
 constexpr const char* kDragSource = "iceberg.slot_list_row";
-constexpr int kRowHeight = 28;
+constexpr int kRowHeight = 44;
+
+constexpr const char* kEditHint = "Drag to reorder. Right-click a stimulus to rename, "
+                                  "duplicate or remove it.";
+constexpr const char* kPlayHint = "The sequence plays from top to bottom. Edit it on the "
+                                  "Stimuli page.";
+
+juce::String fileName(const std::string& path) {
+    return juce::File(juce::String::fromUTF8(path.c_str())).getFileName();
+}
 
 enum class MovingState { None, NotRendered, Rendered };
 
@@ -34,28 +43,14 @@ SlotListPanel::SlotListPanel() {
     list_.setMultipleSelectionEnabled(false);
     addAndMakeVisible(list_);
 
-    for (auto* b : {&add_btn_, &remove_btn_, &duplicate_btn_,
-                    &up_btn_, &down_btn_}) {
-        addAndMakeVisible(*b);
-    }
+    addAndMakeVisible(add_btn_);
+    add_btn_.onClick = [this] { if (onAddSlot) onAddSlot(); };
 
-    add_btn_.onClick       = [this] { if (onAddSlot) onAddSlot(); };
-    remove_btn_.onClick    = [this] {
-        if (onRemoveSlot && getSelectedIndex() >= 0)
-            onRemoveSlot(getSelectedIndex());
-    };
-    duplicate_btn_.onClick = [this] {
-        if (onDuplicateSlot && getSelectedIndex() >= 0)
-            onDuplicateSlot(getSelectedIndex());
-    };
-    up_btn_.onClick   = [this] {
-        const int t = computeMoveButtonTarget(true);
-        if (t >= 0 && onReorder) onReorder(getSelectedIndex(), t);
-    };
-    down_btn_.onClick = [this] {
-        const int t = computeMoveButtonTarget(false);
-        if (t >= 0 && onReorder) onReorder(getSelectedIndex(), t);
-    };
+    hint_.setText(kEditHint, juce::dontSendNotification);
+    hint_.setFont(juce::FontOptions{12.0f});
+    hint_.setJustificationType(juce::Justification::topLeft);
+    hint_.setMinimumHorizontalScale(1.0f);
+    addAndMakeVisible(hint_);
     applyColours();
 }
 
@@ -66,6 +61,7 @@ void SlotListPanel::lookAndFeelChanged() {
 void SlotListPanel::applyColours() {
     const iceberg::juce_app::Palette& p = iceberg::juce_app::theme();
     header_.setColour(juce::Label::textColourId, p.text);
+    hint_.setColour(juce::Label::textColourId, p.text_dim);
     list_.setColour(juce::ListBox::backgroundColourId, p.field);
     list_.setColour(juce::ListBox::outlineColourId, p.outline);
     list_.repaint();
@@ -101,9 +97,17 @@ int SlotListPanel::getSelectedIndex() const {
     return list_.getSelectedRow();
 }
 
+void SlotListPanel::setEditable(bool editable) {
+    if (editable_ == editable) return;
+    editable_ = editable;
+    add_btn_.setVisible(editable);
+    hint_.setText(editable ? kEditHint : kPlayHint, juce::dontSendNotification);
+    refresh();
+}
+
 void SlotListPanel::refresh() {
     const int n = experiment_ ? static_cast<int>(experiment_->slots.size()) : 0;
-    header_.setText("Stimuli (" + juce::String(n) + ")",
+    header_.setText(juce::String(editable_ ? "Stimuli (" : "Sequence (") + juce::String(n) + ")",
                     juce::dontSendNotification);
     list_.updateContent();
     list_.repaint();
@@ -118,28 +122,14 @@ void SlotListPanel::paint(juce::Graphics& g) {
 
 void SlotListPanel::resized() {
     auto area = getLocalBounds().reduced(12);
-    header_.setBounds(area.removeFromTop(22));
+    auto top = area.removeFromTop(26);
+    add_btn_.setBounds(top.removeFromRight(72));
+    header_.setBounds(top);
     area.removeFromTop(6);
 
-    auto buttons_area = area.removeFromBottom(64);
+    hint_.setBounds(area.removeFromBottom(34));
+    area.removeFromBottom(6);
     list_.setBounds(area);
-    layoutButtons(buttons_area);
-}
-
-void SlotListPanel::layoutButtons(juce::Rectangle<int> area) {
-    auto top = area.removeFromTop(28);
-    const int w = (top.getWidth() - 8) / 2;
-    add_btn_   .setBounds(top.removeFromLeft(w));
-    top.removeFromLeft(8);
-    remove_btn_.setBounds(top);
-    area.removeFromTop(4);
-
-    const int w3 = (area.getWidth() - 16) / 3;
-    duplicate_btn_.setBounds(area.removeFromLeft(w3));
-    area.removeFromLeft(8);
-    up_btn_       .setBounds(area.removeFromLeft(w3));
-    area.removeFromLeft(8);
-    down_btn_     .setBounds(area);
 }
 
 int SlotListPanel::getNumRows() {
@@ -163,6 +153,10 @@ void SlotListPanel::paintListBoxItem(int row, juce::Graphics& g,
         g.fillAll(p.row_playing);
     } else if (selected) {
         g.fillAll(p.row_selected);
+        // A bar of the accent too: the fill alone is faint beside the
+        // banded rows.
+        g.setColour(p.ls_lit);
+        g.fillRect(0, 0, 3, height);
     } else {
         g.fillAll((row & 1) ? p.row_alt : p.field);
     }
@@ -171,7 +165,7 @@ void SlotListPanel::paintListBoxItem(int row, juce::Graphics& g,
     if (row == playing_idx_) {
         const float triw = 8.0f;
         const float trix = static_cast<float>(width) - triw - 4.0f;
-        const float triy = (static_cast<float>(height) - triw) / 2.0f;
+        const float triy = static_cast<float>(height) - triw - 7.0f;
         juce::Path tri;
         tri.addTriangle(trix,        triy,
                         trix,        triy + triw,
@@ -185,7 +179,7 @@ void SlotListPanel::paintListBoxItem(int row, juce::Graphics& g,
     // fields (lets the panel render before any orchestrator binds).
     constexpr int kBadgeSize = 12;
     const int by = (height - kBadgeSize) / 2;
-    const int bx = 8;
+    const int bx = 10;
     using St = iceberg::juce_app::SlotRenderState;
     St state = St::Idle;
     if (orchestrator_) {
@@ -231,8 +225,8 @@ void SlotListPanel::paintListBoxItem(int row, juce::Graphics& g,
         case St::Cancelled:
         case St::Idle:
         default:
-            g.setColour(p.idle);    // grey rect
-            g.drawRect(fx, fy, fs, fs, 1.0f);
+            g.setColour(p.idle);    // grey ring: nothing rendered yet
+            g.drawEllipse(fx + 0.75f, fy + 0.75f, fs - 1.5f, fs - 1.5f, 1.5f);
             break;
     }
 
@@ -243,7 +237,7 @@ void SlotListPanel::paintListBoxItem(int row, juce::Graphics& g,
     constexpr int kSpiralSize = 14;
     if (moving != MovingState::None) {
         const float cx = static_cast<float>(width - 70 - kSpiralSize / 2 - 4);
-        const float cy = static_cast<float>(height) / 2.0f;
+        const float cy = 14.0f;
         constexpr int kSteps = 48;
         juce::Path spiral;
         for (int i = 0; i <= kSteps; ++i) {
@@ -262,18 +256,29 @@ void SlotListPanel::paintListBoxItem(int row, juce::Graphics& g,
         g.fillEllipse(end.x - 2.0f, end.y - 2.0f, 4.0f, 4.0f);
     }
 
+    // Two lines: the name, and what the stimulus plays.
+    const int text_x = bx + kBadgeSize + 10;
+    const int text_w = width - text_x - 70 - (moving != MovingState::None ? kSpiralSize + 8 : 0);
     g.setColour(p.text);
-    g.setFont(juce::FontOptions{13.0f});
-    const int text_x = bx + kBadgeSize + 8;
-    g.drawText(juce::String(s.name),
-               text_x, 0,
-               width - text_x - 70 - (moving != MovingState::None ? kSpiralSize + 8 : 0),
-               height, juce::Justification::centredLeft, true);
+    g.setFont(juce::FontOptions{14.0f});
+    g.drawText(juce::String::fromUTF8(s.name.c_str()), text_x, 5, text_w, 18,
+               juce::Justification::centredLeft, true);
+    const bool no_signal = s.signal_path.empty();
+    const bool no_ir = s.ir_path.empty();
+    const juce::String files =
+        no_signal && no_ir ? juce::String("No signal or room IR yet")
+        : no_signal        ? juce::String("No signal yet")
+        : no_ir            ? fileName(s.signal_path) + ", no room IR yet"
+                           : fileName(s.signal_path) + "  in  " + fileName(s.ir_path);
+    g.setColour(no_signal || no_ir ? p.warn_text : p.text_faint);
+    g.setFont(juce::FontOptions{12.0f});
+    g.drawText(files, text_x, 23, width - text_x - 22, 16, juce::Justification::centredLeft, true);
 
-    // Right column: angle.
+    // Right column, on the name's line: angle.
     g.setColour(p.text_faint);
+    g.setFont(juce::FontOptions{13.0f});
     g.drawText(juce::String(s.source_angle_deg, 0) + " deg",
-               width - 70, 0, 62, height,
+               width - 70, 5, 62, 18,
                juce::Justification::centredRight, true);
 }
 
@@ -285,10 +290,10 @@ juce::String SlotListPanel::getTooltipForRow(int row) {
         juce::String::fromUTF8(iceberg::rendering::format_trajectory(s.trajectory).c_str());
     switch (movingState(s)) {
         case MovingState::Rendered:
-            return "Moving source: the trajectory render is current (Play trajectory). "
+            return "Moving source: the movement render is current (Listen movement). "
                    "Path " + path + ".";
         case MovingState::NotRendered:
-            return "Has a trajectory with no current render (Render trajectory). "
+            return "Has a path with no current render (Render movement). "
                    "Path " + path + ".";
         case MovingState::None:
         default:
@@ -305,7 +310,7 @@ void SlotListPanel::listBoxItemClicked(int row,
     if (onSelectionChanged) onSelectionChanged(row);
 
     // Right-click context menu.
-    if (e.mods.isPopupMenu() && row >= 0) {
+    if (editable_ && e.mods.isPopupMenu() && row >= 0) {
         juce::PopupMenu menu;
         menu.addItem(1, "Rename...");
         menu.addItem(2, "Duplicate");
@@ -325,12 +330,16 @@ void SlotListPanel::listBoxItemClicked(int row,
 void SlotListPanel::listBoxItemDoubleClicked(int row,
                                              const juce::MouseEvent& e) {
     juce::ignoreUnused(e);
-    if (row >= 0 && onRenameSlot) onRenameSlot(row);
+    if (editable_ && row >= 0 && onRenameSlot) onRenameSlot(row);
+}
+
+void SlotListPanel::deleteKeyPressed(int last_row_selected) {
+    if (editable_ && last_row_selected >= 0 && onRemoveSlot) onRemoveSlot(last_row_selected);
 }
 
 juce::var SlotListPanel::getDragSourceDescription(
     const juce::SparseSet<int>& rows) {
-    if (rows.isEmpty()) return {};
+    if (!editable_ || rows.isEmpty()) return {};
     juce::DynamicObject::Ptr obj = new juce::DynamicObject();
     obj->setProperty("source", kDragSource);
     obj->setProperty("row", rows[0]);
@@ -357,13 +366,4 @@ void SlotListPanel::itemDropped(const SourceDetails& details) {
     if (to < 0) to = n - 1;
 
     if (from != to && onReorder) onReorder(from, to);
-}
-
-int SlotListPanel::computeMoveButtonTarget(bool up) const {
-    const int sel = list_.getSelectedRow();
-    if (sel < 0 || !experiment_) return -1;
-    const int n = static_cast<int>(experiment_->slots.size());
-    if (up   && sel > 0)     return sel - 1;
-    if (!up  && sel < n - 1) return sel + 1;
-    return -1;
 }

@@ -46,7 +46,8 @@ double SourcePositionPad::unitToAngleDeg(juce::Point<float> v) const {
 }
 
 SourcePositionPad::SourcePositionPad() {
-    setOpaque(true);
+    // Not opaque: the corners outside its rounded frame show the card.
+    setOpaque(false);
     // The 4 default loudspeakers, until a slot is bound.
     ring_deg_ = {0.0, 90.0, 180.0, 270.0};
     active_indices_ = {0, 1, 2, 3};
@@ -54,7 +55,13 @@ SourcePositionPad::SourcePositionPad() {
 
 void SourcePositionPad::paint(juce::Graphics& g) {
     const iceberg::juce_app::Palette& pal = iceberg::juce_app::theme();
-    g.fillAll(pal.field);
+    // A field like the lists and the file lines: its fill, rounded, and an
+    // outline, so the pad sits in a card instead of floating on it.
+    const auto frame = getLocalBounds().toFloat().reduced(0.5f);
+    g.setColour(pal.field);
+    g.fillRoundedRectangle(frame, 6.0f);
+    g.setColour(pal.outline);
+    g.drawRoundedRectangle(frame, 6.0f, 1.0f);
 
     const auto bounds = getLocalBounds().toFloat().reduced(kMargin);
     const auto centre = bounds.getCentre();
@@ -87,7 +94,7 @@ void SourcePositionPad::paint(juce::Graphics& g) {
     // The VBAP pair among the active loudspeakers, as ring indices.
     int s1_ring = -1;
     int s2_ring = -1;
-    if (active_indices_.size() >= 2) {
+    if (show_source_ && active_indices_.size() >= 2) {
         Eigen::MatrixXd ls_dir = Eigen::MatrixXd::Zero(
             static_cast<Eigen::Index>(active_indices_.size()), 2);
         bool valid = true;
@@ -127,7 +134,7 @@ void SourcePositionPad::paint(juce::Graphics& g) {
             g.fillEllipse(p.x - 3.5f, p.y - 3.5f, 7.0f, 7.0f);
             continue;
         }
-        if (ring_index == s1_ring || ring_index == s2_ring) {
+        if (ring_index == s1_ring || ring_index == s2_ring || ring_index == highlight_) {
             g.setColour(pal.ls_halo);
             g.fillEllipse(p.x - kHaloRadius, p.y - kHaloRadius,
                           2.0f * kHaloRadius, 2.0f * kHaloRadius);
@@ -181,14 +188,16 @@ void SourcePositionPad::paint(juce::Graphics& g) {
     }
 
     // Source dot.
-    const auto su = angleToUnit(angle_deg_);
-    const auto sp = centre + su * (radius * kSourceRing);
-    const juce::Rectangle<float> source(sp.x - kSourceRadius, sp.y - kSourceRadius,
-                                        2.0f * kSourceRadius, 2.0f * kSourceRadius);
-    g.setColour(pal.source);
-    g.fillEllipse(source);
-    g.setColour(pal.source_ring);
-    g.drawEllipse(source, 1.5f);
+    if (show_source_) {
+        const auto su = angleToUnit(angle_deg_);
+        const auto sp = centre + su * (radius * kSourceRing);
+        const juce::Rectangle<float> source(sp.x - kSourceRadius, sp.y - kSourceRadius,
+                                            2.0f * kSourceRadius, 2.0f * kSourceRadius);
+        g.setColour(pal.source);
+        g.fillEllipse(source);
+        g.setColour(pal.source_ring);
+        g.drawEllipse(source, 1.5f);
+    }
 
     // Centre crosshair.
     g.setColour(pal.pad_centre);
@@ -234,5 +243,17 @@ void SourcePositionPad::setTrajectory(std::vector<iceberg::rendering::Trajectory
 void SourcePositionPad::setClockwise(bool clockwise) {
     if (clockwise_ == clockwise) return;
     clockwise_ = clockwise;
+    repaint();
+}
+
+void SourcePositionPad::setHighlight(int ring_index) {
+    if (highlight_ == ring_index) return;
+    highlight_ = ring_index;
+    repaint();
+}
+
+void SourcePositionPad::setSourceVisible(bool visible) {
+    if (show_source_ == visible) return;
+    show_source_ = visible;
     repaint();
 }

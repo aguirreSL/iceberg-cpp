@@ -10,7 +10,7 @@ reproduces the reference MATLAB implementation
 ([aguirreSL/Iceberg](https://github.com/aguirreSL/Iceberg), v1.0.0) to the rounding of
 32-bit floats. No MATLAB license is needed to use it.
 
-<img src="docs/images/iceberg-app.png" width="860" alt="The Iceberg app: the list of stimuli, the source position pad with a programmed trajectory, and the settings of the selected stimulus">
+<img src="docs/images/iceberg-app.png" width="860" alt="The Iceberg app with its example open: the list of stimuli, the selected stimulus's signal and room impulse response, the source position pad, the experiment's files and the channels of the last render">
 
 ## Download and run
 
@@ -29,7 +29,7 @@ The latest version, for each system (older versions and the release notes are on
   Unpack and run `Iceberg`.
 
 Playback needs one audio output per loudspeaker (four for the default ring). On a laptop,
-Prep mode plays any stimulus in stereo on headphones.
+the Stereo output plays any stimulus in stereo on headphones.
 
 ## Context
 
@@ -65,10 +65,11 @@ A test session is built as a list of stimuli. Each stimulus is a recording (*e.g
 sentence of a speech test) placed at an angle in a room, and it is played at a level in dB
 SPL when a calibration of the reproduction room is loaded, or in dBFS without one. The list
 plays in order, with a fixed pause between stimuli or waiting for the operator, and the
-settings of the session are saved as one `.iceberg-exp` file. Prep mode plays any stimulus
-in stereo on headphones, so that a session can be prepared away from the loudspeakers.
+settings of the session are saved as one `.iceberg-exp` file. The Stereo output plays any
+stimulus in stereo on headphones, so that a session can be prepared away from the loudspeakers.
 
-Iceberg does not ship speech material; any recording can be used. Each stimulus has
+The app carries one example (*File > Open Example*): a phrase of speech in three
+simulated rooms. Beyond it, Iceberg does not ship speech material; any recording can be used. Each stimulus has
 one source, and scenes with several simultaneous sources (*e.g.*, a talker and a masker at
 different angles) are not supported in the app yet. Two stimuli can still be presented
 together by summing their exported renders in other software.
@@ -77,7 +78,7 @@ together by summing their exported renders in other software.
 
 The app runs on a laptop without MATLAB. The position pad lights the loudspeaker pair that
 VBAP pans the source on, and Live mode moves the source while it plays, which can be heard
-on headphones in Prep mode. Every render can be exported as a WAV file with one channel per
+on headphones with the Stereo output. Every render can be exported as a WAV file with one channel per
 loudspeaker, for analysis in other software. Three simulated rooms, with reverberation
 times of 0, 0.5 and 1.1 s, are available in the Iceberg MATLAB repository
 (`src/wavFiles/rt_00`, `rt_05`, `rt_11`) as a starting point; the anechoic one is rendered
@@ -116,29 +117,39 @@ This is version 0.2.0 (beta), the first public version.
   Loading a `calibration.json` measured with Iceberg MATLAB is the tested path.
 - Experimental: moving sources. Held still, they reproduce the static render (222
   renders); a moving source has no MATLAB counterpart.
-- 211 library tests. On an Apple M4 Pro, one render of the default stimulus takes 38 ms
+- 221 library tests. On an Apple M4 Pro, one render of the default stimulus takes 38 ms
   for 1 s of signal, 1.5 s for 30 s, 2.0 s for 1 min and 27 s for 10 min.
 
 ## Using the app
 
-Every control has a tooltip. In short:
+Every control has a tooltip. The window has three steps, in a bar at its top. In short:
 
-1. A slot is one stimulus: an impulse response (B-format WAV), a signal, a source angle
-   and a level. The signal can be a WAV, AIFF or FLAC file, which keep it exact, or Ogg
-   Vorbis or MP3 (MP3 on macOS and Windows), whose encoders change the signal; MP3 also
-   delays its start by a few milliseconds. Without a layout file it renders on four
-   loudspeakers at 0, 90, 180 and 270 degrees, counter-clockwise (90 is on the left), and
-   the channel menus set which output each one uses.
-2. With *Use full scale* on, the level is in dBFS and no room calibration is applied. With
-   it off, a `calibration.json` is loaded and the level is in dB SPL.
-3. *Render this slot* renders the stimulus and *Play this* plays it; *Play sequence* plays
-   every rendered slot in order. *File > Save* keeps the experiment as an `.iceberg-exp`
-   file.
-4. *Live*, next to *Prep mode*, turns *Play this* into *Play live*: the source follows the
-   pad while it plays.
-5. A trajectory is typed as `time:angle` points, or built by dragging the source and
-   pressing *Add point*. *Render trajectory* and *Play trajectory* render and play the
-   moving source, and the list of stimuli marks the slot with a spiral.
+1. *Room* is set once, for every stimulus: the audio device, the loudspeakers and the
+   calibration. Without a layout file the room has four loudspeakers at 0, 90, 180 and
+   270 degrees, counter-clockwise (90 is on the left), and the channel menus set which
+   output each one uses. With *Use full scale* on, a stimulus's level is in dBFS and no
+   room calibration is applied. With it off, a `calibration.json` is loaded and the level
+   is in dB SPL. *Test the loudspeakers* plays a quiet burst of noise on each one in turn.
+2. *Stimuli* holds the list. A stimulus is an impulse response (B-format WAV), a signal, a
+   source angle and a level; the page shows the two files the selected stimulus has.
+   Signals and impulse responses go into two lists under *Experiment files* (*+ Add*
+   takes several files, and files can be dropped on a list); pick one of each, then
+   *Assign to this stimulus* or *New stimulus*. The signal can be a WAV, AIFF or FLAC file, which keep it
+   exact, or Ogg Vorbis or MP3 (MP3 on macOS and Windows), whose encoders change the
+   signal; MP3 also delays its start by a few milliseconds.
+3. *Render* renders the selected stimulus and *Listen* plays it; *Last render* draws
+   the channels of the render. In *Session*, *Play
+   sequence* plays every rendered stimulus in order (Space plays and stops, the right
+   arrow is *Next*), and the page lists what is missing before a run. *File > Save* keeps the experiment as
+   an `.iceberg-exp` file.
+4. *Live*, in the top bar of *Stimuli*, turns *Listen* into *Listen live*: the source
+   follows the pad while it plays. *Output*, beside it, is one of three: *Loudspeakers*,
+   *Stereo* (a stereo preview on two outputs) and *Binaural* (a preview for headphones, each loudspeaker heard from its direction around
+   a head and torso simulator). The two previews are for checking a stimulus without the
+   loudspeakers.
+5. *Edit movement...* opens the path of a moving source: `time:angle` points, typed, or
+   built by dragging the source and pressing *Add point*. *Render movement* and *Listen movement* render and play the
+   moving source, and the list of stimuli marks the stimulus with a spiral.
 6. *File > Export ... (WAV)* writes a render to disk as 32-bit float, one channel per
    loudspeaker.
 

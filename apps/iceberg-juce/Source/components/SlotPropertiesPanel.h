@@ -1,17 +1,27 @@
 #pragma once
 
+#include "FilePickList.h"
+#include "RenderOverview.h"
 #include "SourcePositionPad.h"
 
 #include "experiment/slot.h"
 
 #include <juce_gui_extra/juce_gui_extra.h>
 
-#include <array>
 #include <functional>
 #include <vector>
 
 /// Per-slot properties editor, bound to a single
-/// `iceberg::experiment::Slot*` rather than driving free callbacks.
+/// `iceberg::experiment::Slot*` rather than driving free callbacks. It
+/// holds what belongs to one stimulus: its files, position, level, path
+/// and render options.
+///
+/// Four cards, top to bottom: the stimulus's own signal and impulse
+/// response; the source (pad, angle, level, movement, advanced options);
+/// the experiment's files, from which the stimulus takes its two; and the
+/// last render (its channels drawn, and what the render reported). The room (loudspeakers, calibration, angle
+/// convention) is `RoomPanel`'s; this panel only reads it, for the pad and
+/// the level's unit.
 /// Setting `nullptr` disables the UI (no slot selected). `onSlotEdited`
 /// fires after each user edit so `MainComponent` can mark the slot stale
 /// and refresh the list.
@@ -35,7 +45,21 @@ public:
     /// Browse field IDs. Surfaced via callback so MainComponent can
     /// run the dialog + cross-slot fs validation centrally.
     enum class BrowseField { IR, Layout, Calibration, Signal };
-    std::function<void(BrowseField)> onBrowseRequested;
+
+    /// The two pick lists: the session's signals and room impulse
+    /// responses. A pick changes nothing by itself; `onAssign` gives the
+    /// picks to the bound slot and `onNewStimulus` makes a stimulus from
+    /// them, with the angle, level and IR format shown.
+    void setFiles(std::vector<FilePickList::Item> signals, std::vector<FilePickList::Item> irs);
+    void setPicks(const juce::String& signal_path, const juce::String& ir_path);
+    juce::String pickedSignal() const { return signal_list_.getPick(); }
+    juce::String pickedIr() const { return ir_list_.getPick(); }
+    std::function<void(BrowseField)> onAddFiles;   // IR or Signal: "+ Add" of that list
+    /// Files dropped on one of the two lists, by full path.
+    std::function<void(BrowseField, const juce::StringArray& /*paths*/)> onDropFiles;
+    std::function<void(BrowseField, const juce::String& /*path*/)> onRemoveFile;
+    std::function<void()> onAssign;
+    std::function<void()> onNewStimulus;
 
     /// Render-only buttons. MainComponent owns the orchestrator and
     /// dispatches the actual render/clear via these callbacks.
@@ -46,7 +70,13 @@ public:
     std::function<void()> onRenderTrajectory;
     std::function<void()> onPlayTrajectory;
 
-    /// In live mode "Play this" needs only the slot's files
+    /// While the slot's movement plays, the pad's source follows it:
+    /// the angle now, in degrees (any turn count). `stopFollowing` puts the
+    /// source back on the slot's fixed angle. Neither changes the slot.
+    void followAngle(double angle_deg);
+    void stopFollowing();
+
+    /// In live mode "Listen" needs only the slot's files
     /// (the live engine prepares the slot itself), not a rendered buffer.
     void setLiveMode(bool on);
 
@@ -60,21 +90,20 @@ private:
     void syncOptions();
     void writeAngle();
     void writeLevel();
-    void writeNeutral();
-    void writeChannelAngle(int channel);
-    void clearLayoutFile();
     void writeOptions();
-    void writeTrajectory();
-    void addTrajectoryPoint();
-    void clearTrajectory();
+    void showAdvanced(bool on);
     void takeTrajectory(std::vector<iceberg::rendering::TrajectoryPoint> points);
-    void outlineTrajectory(bool taken);
+    void openMovementEditor();
+    void syncMovement();   // the line that says whether, and how, the source moves
     void applyColours();
     void markEdited();
     void setControlsEnabled(bool on);
 
     iceberg::experiment::Slot* current_slot_ = nullptr;
     bool live_mode_ = false;
+    bool following_ = false;
+
+    juce::Label name_label_ {"name", ""};
 
     SourcePositionPad pad_;
 
@@ -86,69 +115,65 @@ private:
     // Each file row is [caption] [filename label, read-only] [Browse];
     // the filename label is the canonical "what file is loaded"
     // indicator.
-    juce::Label      ir_caption_     {"ir_cap", "IR (.wav, B-Format)"};
-    juce::Label      ir_path_label_  {"ir_path", "(no file selected)"};
-    juce::TextButton ir_browse_      {"Browse"};
+    FilePickList     signal_list_ {"Signals"};
+    FilePickList     ir_list_     {"Room impulse responses (B-format .wav)"};
+    juce::TextButton assign_btn_  {"Assign to this stimulus"};
+    juce::TextButton new_btn_     {"New stimulus"};
+    void updateAssign();
+    // What the bound stimulus has: its signal and its impulse response, by
+    // file name and details (looked up in the lists' items).
+    juce::Label signal_caption_ {"signal_cap", "Signal"};
+    juce::Label signal_value_   {"signal_val", ""};
+    juce::Label ir_caption_     {"ir_cap", "Room IR"};
+    juce::Label ir_value_       {"ir_val", ""};
+    std::vector<FilePickList::Item> signal_items_;
+    std::vector<FilePickList::Item> ir_items_;
+    void syncOwnFiles();
+    juce::Label files_title_ {"files_title", "Experiment files"};
+    juce::Label files_hint_  {"files_hint", "Pick a signal and a room impulse response, then:"};
+    // The format of the stimulus's IR file. It always holds a value, so
+    // the library's "assumed" notice never fires.
+    juce::Label      format_caption_ {"format_cap", "IR format"};
+    juce::ComboBox   format_menu_;
 
-    // With no layout file the slot renders on 4 loudspeakers, one menu per output channel holding
-    // its azimuth (a permutation of 0/90/180/270). Another grid comes
-    // from a layout file, which disables the menus; Clear goes back.
-    juce::Label      layout_caption_ {"layout_cap",
-                                      "Loudspeakers (output channel: azimuth)"};
-    std::array<juce::Label, 4>    channel_labels_;
-    std::array<juce::ComboBox, 4> channel_menus_;
-    juce::Label      layout_file_caption_ {"layout_file_cap", "or layout file (.json)"};
-    juce::Label      layout_path_label_ {"layout_path", "(none)"};
-    juce::TextButton layout_browse_  {"Browse"};
-    juce::TextButton layout_clear_   {"Clear"};
-
-    // Iceberg v1.0.0's options. Format and convention always hold a
-    // value, so both are always declared.
-    juce::Label    format_caption_     {"format_cap", "IR format"};
-    juce::ComboBox format_menu_;
-    juce::Label    convention_caption_ {"conv_cap", "Angles"};
-    juce::ComboBox convention_menu_;
+    // Iceberg v1.0.0's two render options, behind "Advanced": shown when
+    // the button is on, and always when the slot holds a value other than
+    // the default, so a changed option is never hidden.
+    juce::TextButton advanced_btn_     {"Advanced"};
     juce::Label    dser_caption_       {"dser_cap", "Direct scale (dserFactor)"};
     juce::ComboBox dser_menu_;
     juce::Slider   dser_value_;
     juce::ToggleButton anechoic_toggle_ {"Anechoic case (10 ms split)"};
 
-    // A programmed path, "time:angle" pairs; rendered by its own action,
-    // the slot's render stays static.
-    juce::Label      trajectory_caption_ {"traj_cap", "Trajectory (s:deg)"};
-    juce::TextEditor trajectory_edit_;
-    bool trajectory_taken_ = true;   // false: the red outline of a rejected path
+    // The programmed path: one line that says what it is, and the button
+    // that opens its editor (`MovementEditor`, in a call-out box). It is
+    // rendered by its own action; the slot's render stays static.
+    juce::Label      movement_label_ {"movement", ""};
+    juce::TextButton movement_btn_   {"Edit movement..."};
     // Labels by style, filled in the constructor, coloured by applyColours().
     std::vector<juce::Label*> captions_;
     std::vector<juce::Label*> sub_captions_;
-    std::vector<juce::Label*> path_labels_;
-    // Building the path from the pad: drag the source,
-    // set how long it takes to get there and how long it stays, Add point.
-    juce::Label      move_caption_ {"move_cap", "Move (s)"};
-    juce::Slider     move_;
-    juce::Label      hold_caption_ {"hold_cap", "Hold (s)"};
-    juce::Slider     hold_;
-    juce::TextButton add_point_btn_ {"Add point"};
-    juce::TextButton clear_path_btn_ {"Clear path"};
+    // The pad's loudspeakers, kept for the movement editor's pad.
+    std::vector<double> ring_;
+    std::vector<int>    active_;
+    bool clockwise_ = false;
 
-    juce::Label      cal_caption_    {"cal_cap", "Calibration (.json)"};
-    juce::Label      cal_path_label_ {"cal_path", "(full scale)"};
-    juce::TextButton cal_browse_     {"Browse"};
-    juce::ToggleButton neutral_toggle_ {"Use full scale"};
-
-    juce::Label      signal_caption_   {"sig_cap", "Signal"};
-    juce::Label      signal_path_label_ {"sig_path", "(no file selected)"};
-    juce::TextButton signal_browse_    {"Browse"};
-
-    juce::TextButton render_btn_ {"Render this slot"};
+    // Render and Listen act on the slot at its fixed angle. The movement
+    // pair shows only while the slot has a path.
+    juce::TextButton render_btn_ {"Render"};
     juce::TextButton clear_btn_  {"Clear buffer"};
-    juce::TextButton play_btn_   {"Play this"};
-    juce::TextButton render_traj_btn_ {"Render trajectory"};
-    juce::TextButton play_traj_btn_   {"Play trajectory"};
+    juce::TextButton play_btn_   {"Listen"};
+    juce::TextButton render_traj_btn_ {"Render movement"};
+    juce::TextButton play_traj_btn_   {"Listen movement"};
 
-    // The last render's error, or the notices iceberg() returned.
+    // The last render: its channels drawn, and beside them its error or
+    // the notices iceberg() returned.
     juce::Label      last_render_caption_ {"last_cap", "Last render"};
+    RenderOverview   overview_;
     juce::TextEditor last_render_box_;
+
+    // The cards' rectangles, set by resized() and drawn by paint().
+    juce::Rectangle<int> card_own_, card_source_, card_files_, card_render_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SlotPropertiesPanel)
 };

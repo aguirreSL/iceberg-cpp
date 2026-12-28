@@ -17,6 +17,11 @@ target_sources(iceberg-juce PRIVATE
     Source/Theme.cpp
     Source/components/SourcePositionPad.cpp
     Source/components/SlotListPanel.cpp
+    Source/components/RoomPanel.cpp
+    Source/components/FilePickList.cpp
+    Source/components/RenderOverview.cpp
+    Source/components/MovementEditor.cpp
+    Source/components/SessionPanel.cpp
     Source/components/SlotPropertiesPanel.cpp
     Source/components/StatusBar.cpp
     Source/render/RenderOrchestrator.cpp
@@ -25,9 +30,24 @@ target_sources(iceberg-juce PRIVATE
     Source/audio/IcebergAudioSource.cpp
     Source/audio/LiveAudioSource.cpp
     Source/audio/StereoFold.cpp
+    Source/audio/Binaural.cpp
+    Source/audio/HatsHrir.cpp
     Source/room_calibration/DevicePlayRecord.cpp
     Source/room_calibration/CalibrationComponent.cpp
     Source/room_calibration/ResponsePlot.cpp
+)
+
+# The audio of File > Open Example, built into the app so that every package
+# carries it: a phrase of speech and the three simulated rooms of Iceberg
+# MATLAB (examples/audio/README.md).
+juce_add_binary_data(iceberg_example_audio
+    HEADER_NAME "ExampleAudio.h"
+    NAMESPACE ExampleAudio
+    SOURCES
+        ${CMAKE_SOURCE_DIR}/examples/audio/speech.wav
+        ${CMAKE_SOURCE_DIR}/examples/audio/room_anechoic.wav
+        ${CMAKE_SOURCE_DIR}/examples/audio/room_rt05.wav
+        ${CMAKE_SOURCE_DIR}/examples/audio/room_rt11.wav
 )
 
 target_include_directories(iceberg-juce PRIVATE
@@ -45,6 +65,7 @@ target_link_libraries(iceberg-juce PRIVATE
     juce::juce_gui_extra
     juce::juce_audio_utils
     iceberg_core
+    iceberg_example_audio
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags

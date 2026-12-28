@@ -9,8 +9,9 @@ namespace iceberg::experiment {
 
 /// Schema version this binary writes. 1.3: per-slot
 /// `default_ls_order` and the Iceberg v1.0.0 options; `layout_path` may
-/// be empty. 1.4: per-slot `trajectory`.
-inline constexpr const char* kExperimentVersion = "1.4";
+/// be empty. 1.4: per-slot `trajectory`. 1.5: the experiment's
+/// `signal_files` and `ir_files`.
+inline constexpr const char* kExperimentVersion = "1.5";
 
 /// Inter-slot playback behaviour. `wait_seconds == 0` (with
 /// `wait_between_slots == true`) means the operator advances manually
@@ -37,6 +38,13 @@ struct Experiment {
     std::string modified_iso8601;
     std::vector<Slot> slots;
     PlayOptions play_options;
+    /// Schema 1.5: the files the app offers to pick a slot's signal and
+    /// impulse response from, in the order they were added. A list of
+    /// paths and nothing more: a slot keeps its own `signal_path` and
+    /// `ir_path`, which need not be listed, and a listed file need not be
+    /// used by any slot. Absent before 1.5: both empty.
+    std::vector<std::string> signal_files;
+    std::vector<std::string> ir_files;
     /// Written as `kExperimentVersion` on save; holds the file's own
     /// version after a load.
     std::string version = kExperimentVersion;

@@ -53,10 +53,24 @@ public:
     void playSlotLive(int slot_index);
     void setLiveAngle(double degrees);
     bool isLive() const { return live_source_ != nullptr; }
+    /// True while a slot's movement render plays (`playTrajectory`).
+    bool isMovement() const { return movement_; }
 
     // Plays the slot's `trajectory_buffer` (rendered along its
     // path). Preparation mode folds it down to stereo like the live path.
     void playTrajectory(int slot_index);
+
+    // The binaural preview (`Binaural.h`): a rendered slot or trajectory
+    // goes to two outputs through the head's impulse responses. It takes
+    // precedence over preparation mode. A session mode, not saved.
+    void setBinaural(bool on) { binaural_ = on; }
+    bool isBinaural() const { return binaural_; }
+
+    // Plays `buffer` as it is, column c on device output c, whatever the
+    // preview modes say: the room page's loudspeaker test. It must be at
+    // the device's rate. `onTestFinished` fires when it ends by itself.
+    void playTest(std::shared_ptr<const iceberg::Signal> buffer);
+    bool isTest() const { return test_; }
 
     // Halt playback and reset position.
     void stop();
@@ -77,6 +91,7 @@ public:
     std::function<void(int /*slot_index*/)> onSlotFinished;
     std::function<void()>                   onSequenceFinished;
     std::function<void()>                   onWaitingForNext;
+    std::function<void()>                   onTestFinished;
     std::function<void(const std::string&)> onError;
 
 private:
@@ -101,6 +116,9 @@ private:
     int  current_slot_index_  = -1;       // -1 = nothing playing
     bool waiting_for_next_    = false;
     bool playing_sequence_    = false;
+    bool binaural_            = false;
+    bool test_                = false;
+    bool movement_            = false;
 
     // Pending-wait timer state. We run a single juce::Timer at 50 ms
     // and flip flags / decrement deadline.

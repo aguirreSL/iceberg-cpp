@@ -337,6 +337,21 @@ Experiment load_experiment(const std::string& path) {
     }
 
     exp.play_options = play_from_json(j.at("play_options"), path);
+
+    // Schema 1.5 additive: absent before 1.5 -> no listed files.
+    const auto files = [&j, &path](const char* key) {
+        std::vector<std::string> out;
+        if (!j.contains(key) || j.at(key).is_null()) return out;
+        const auto& list = j.at(key);
+        require(list.is_array(), path, std::string("'") + key + "' must be a JSON array");
+        for (const auto& item : list) {
+            require(item.is_string(), path, std::string("'") + key + "' must hold strings");
+            out.push_back(item.get<std::string>());
+        }
+        return out;
+    };
+    exp.signal_files = files("signal_files");
+    exp.ir_files = files("ir_files");
     return exp;
 }
 
@@ -358,6 +373,8 @@ void save_experiment(const std::string& path, Experiment& exp) {
     for (const auto& s : exp.slots) jslots.push_back(slot_to_json(s));
     j["slots"] = std::move(jslots);
     j["play_options"] = play_to_json(exp.play_options);
+    j["signal_files"] = exp.signal_files;
+    j["ir_files"] = exp.ir_files;
 
     const std::string tmp_path = path + ".tmp";
     {

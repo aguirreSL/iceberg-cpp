@@ -15,7 +15,12 @@ struct Palette {
     juce::Colour row_alt;       // every other row of the list
     juce::Colour status;        // the status bar
     juce::Colour outline;
-    juce::Colour button_off;    // Live / Prep mode when off
+    juce::Colour button_off;    // a toggle or a segment when off
+    // The segment that is on, in the bar at the top (the page, the
+    // loudspeakers output) and on a toggle such as Advanced: neutral, so
+    // that the accent stays for the page's main button and the selection.
+    juce::Colour segment_on;
+    juce::Colour segment_on_text;
     // Text.
     juce::Colour text;
     juce::Colour text_dim;      // captions, fields of the status bar
@@ -29,6 +34,10 @@ struct Palette {
     // States.
     juce::Colour good;          // rendered, calibration checks passed
     juce::Colour warn;          // stale, calibration warnings
+    // The same two as small text, dark enough to read on a field and on
+    // a selected row.
+    juce::Colour good_text;
+    juce::Colour warn_text;
     juce::Colour busy;          // rendering
     juce::Colour idle;          // never rendered, queued
     juce::Colour error;
@@ -54,6 +63,18 @@ struct Palette {
 enum class Appearance { System, Light, Dark };
 
 const Palette& theme();
+
+/// The one button of a page that is its next step (Render, Play sequence):
+/// filled with the accent colour. Call again from lookAndFeelChanged().
+void style_primary(juce::TextButton& button);
+
+/// A group of controls: a rounded panel on the page's background. Called
+/// from paint() with the rectangle resized() worked out.
+void paint_card(juce::Graphics& g, juce::Rectangle<int> bounds);
+
+/// The inside of a card: its bounds less the padding.
+inline constexpr int kCardPadding = 12;
+inline constexpr int kCardGap = 10;
 
 /// Selects the palette and gives `lnf` the matching JUCE colour scheme.
 /// Windows then need sendLookAndFeelChange() to repaint in it.

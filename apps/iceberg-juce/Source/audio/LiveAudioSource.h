@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Binaural.h"
 #include "PlaybackSource.h"
 #include "StereoFold.h"
 
@@ -15,14 +16,20 @@ namespace iceberg::juce_app::audio {
 /// angle can change while it plays (`setAngle`, any thread).
 ///
 /// Loudspeaker output: engine channel c to device output c. Stereo
-/// (preparation mode): `StereoFold`.
+/// (preparation mode): `StereoFold`. Binaural: each engine channel through
+/// its pair of head-related impulse responses (`Binaural.h`), a plain FIR
+/// per channel and ear that keeps the last `taps - 1` samples between
+/// blocks.
 ///
-/// `getNextAudioBlock` never allocates or locks: the fold-down scratch is
-/// sized in `prepareToPlay` and blocks longer than it are done in pieces.
+/// `getNextAudioBlock` never allocates or locks: the scratch and the FIR
+/// history are sized in `prepareToPlay` and blocks longer than the scratch
+/// are done in pieces.
 class LiveAudioSource : public PlaybackSource {
 public:
+    enum class Output { Loudspeakers, StereoFold, Binaural };
+
     LiveAudioSource(std::shared_ptr<const iceberg::rendering::LiveRender> render,
-                    double initial_angle_deg, bool stereo_fold_down, bool clockwise);
+                    double initial_angle_deg, Output output, bool clockwise);
 
     void setAngle(double degrees) { engine_.set_angle(degrees); }
 
@@ -42,12 +49,16 @@ public:
 
 private:
     iceberg::rendering::LiveEngine engine_;
-    const bool stereo_;
+    const Output output_;
     const double sample_rate_;
     const juce::int64 length_;
     StereoFold fold_;
-    std::vector<std::vector<float>> scratch_;     // fold-down: engine channels
+    std::vector<std::vector<float>> scratch_;     // fold-down, binaural: engine channels
     std::vector<float*> scratch_ptrs_;
+    // Binaural: the filters time-reversed, and per engine channel its last
+    // `taps - 1` samples followed by the block being filtered.
+    BinauralFilters filters_;
+    std::vector<std::vector<float>> history_;
     std::atomic<juce::int64> served_ {0};
     std::atomic<bool> finished_ {false};
 };

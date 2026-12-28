@@ -12,9 +12,13 @@
 /// callbacks. ASCII-pure: status badges drawn via `juce::Path`
 /// shapes, no Unicode glyphs in strings.
 ///
-/// Buttons + drag-drop reorder: `onAddSlot` / `onRemoveSlot` /
-/// `onDuplicateSlot` / `onReorder` fire into MainComponent which owns
-/// the `Experiment` mutation.
+/// A row has two lines: the stimulus's name, and under it the signal and
+/// the impulse response it plays (or which of the two it still lacks).
+///
+/// One button, Add. Rename, duplicate and remove are on a row's
+/// right-click menu, reordering is by dragging a row: `onAddSlot` /
+/// `onRemoveSlot` / `onDuplicateSlot` / `onReorder` fire into MainComponent
+/// which owns the `Experiment` mutation.
 class SlotListPanel : public juce::Component,
                       public juce::DragAndDropContainer,
                       public juce::ListBoxModel,
@@ -31,6 +35,11 @@ public:
     /// Pass `-1` to clear. Triggers a repaint.
     void setCurrentlyPlayingIndex(int idx);
     void refresh();
+
+    /// The Stimuli page edits the list (Add, the right-click menu, Delete,
+    /// dragging a row). The Session page shows it as the sequence that
+    /// plays: selecting a row is all it allows.
+    void setEditable(bool editable);
 
     std::function<void(int)>  onSelectionChanged;
     std::function<void()>     onAddSlot;
@@ -54,6 +63,7 @@ public:
     void selectedRowsChanged(int last_row) override;
     void listBoxItemClicked(int row, const juce::MouseEvent&) override;
     void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override;
+    void deleteKeyPressed(int last_row_selected) override;
     juce::var getDragSourceDescription(
         const juce::SparseSet<int>& rows) override;
 
@@ -62,21 +72,17 @@ public:
     void itemDropped(const SourceDetails& details) override;
 
 private:
-    void layoutButtons(juce::Rectangle<int> area);
     void applyColours();
-    int  computeMoveButtonTarget(bool up) const;
 
     iceberg::experiment::Experiment*      experiment_  = nullptr;
     iceberg::juce_app::RenderOrchestrator* orchestrator_ = nullptr;
     int                                    playing_idx_  = -1;
+    bool                                   editable_     = true;
 
     juce::ListBox    list_  {"slot_list", this};
     juce::Label      header_{"hdr", "Stimuli (0)"};
     juce::TextButton add_btn_       {"+ Add"};
-    juce::TextButton remove_btn_    {"- Remove"};
-    juce::TextButton duplicate_btn_ {"Duplicate"};
-    juce::TextButton up_btn_        {"Up"};
-    juce::TextButton down_btn_      {"Down"};
+    juce::Label      hint_{"hint", ""};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SlotListPanel)
 };

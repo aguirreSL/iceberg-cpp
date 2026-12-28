@@ -1,6 +1,8 @@
 #pragma once
 
 #include "audio/AudioPlayer.h"
+#include "components/RoomPanel.h"
+#include "components/SessionPanel.h"
 #include "components/SlotListPanel.h"
 #include "components/SlotPropertiesPanel.h"
 #include "components/StatusBar.h"
@@ -18,7 +20,12 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
+/// The window's three steps, picked in the bar at its top: Room (what the
+/// whole experiment plays in), Stimuli (the list and the selected one's
+/// panel) and Session (playing the sequence).
+///
 /// Drag-drop `.iceberg-exp` and macOS native menu bar are
 /// hosted by `MainComponent`. The menu bar model is a private inner
 /// class; ApplicationProperties + RecentlyOpenedFilesList live as
@@ -33,6 +40,10 @@ public:
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    // On the session page: Space plays the sequence or stops, the right
+    // arrow is Next. On the stimuli page: Cmd/Ctrl+R renders the selected
+    // stimulus, Cmd/Ctrl+D duplicates it.
+    bool keyPressed(const juce::KeyPress& key) override;
     void parentHierarchyChanged() override;
     void lookAndFeelChanged() override;
 
@@ -65,6 +76,15 @@ private:
     iceberg::juce_app::RenderOrchestrator orchestrator_;
     iceberg::juce_app::audio::AudioPlayer player_;
 
+    enum class Page { Room, Stimuli, Session };
+    Page page_ = Page::Stimuli;
+    void showPage(Page page);
+    juce::TextButton    step_room_btn_    {"1  Room"};
+    juce::TextButton    step_stimuli_btn_ {"2  Stimuli"};
+    juce::TextButton    step_session_btn_ {"3  Session"};
+
+    RoomPanel           room_panel_;
+    SessionPanel        session_panel_;
     SlotListPanel       list_panel_;
     SlotPropertiesPanel props_panel_;
     StatusBar           status_bar_;
@@ -72,19 +92,29 @@ private:
     // none without one (the calibration window has its own).
     juce::TooltipWindow tooltip_window_ {this, 400};
 
-    juce::TextButton    render_all_btn_ {"Render All Stale (0)"};
-    juce::Label         memory_label_   {"mem", "Buffers: 0.0 / 3.0 GB"};
+    juce::TextButton    render_all_btn_ {"Render all (0)"};
+    juce::Label         memory_label_   {"mem", "Memory 0.00 / 3.0 GB"};
 
-    juce::TextButton    play_seq_btn_   {"Play sequence"};
+    // Stop and Next (while the sequence waits) are in the top bar on every
+    // page; the session page has its own larger ones.
     juce::TextButton    stop_btn_       {"Stop"};
     juce::TextButton    next_btn_       {"Next"};
-    juce::ToggleButton  wait_toggle_    {"Wait between slots"};
-    juce::Slider        wait_slider_;
-    juce::Label         wait_caption_   {"wait_cap", "wait (s)"};
-    juce::TextButton    prep_btn_       {"Prep mode (OFF)"};
-    // Live mode: "Play this" goes through the live engine and the pad moves
+    // Live mode: "Listen" goes through the live engine and the pad moves
     // the source while it plays. A session mode, not saved.
-    juce::TextButton    live_btn_       {"Live (OFF)"};
+    juce::TextButton    live_btn_       {"Live"};
+
+    // Where playback goes, one of three: the room's loudspeakers; a stereo
+    // fold-down (the experiment's preparation mode, saved with it); or the
+    // binaural preview, on headphones through a head's impulse responses (a
+    // session mode, not saved). The player gives binaural precedence over
+    // the preparation mode, so the three are exclusive.
+    enum class Output { Loudspeakers, Stereo, Binaural };
+    Output output_ = Output::Loudspeakers;
+    void setOutput(Output output, bool from_user);
+    juce::Label         output_caption_     {"out_cap", "Output"};
+    juce::TextButton    out_speakers_btn_   {"Loudspeakers"};
+    juce::TextButton    out_stereo_btn_     {"Stereo"};
+    juce::TextButton    out_binaural_btn_   {"Binaural"};
 
     std::unique_ptr<juce::FileChooser> active_chooser_;
 
@@ -126,7 +156,28 @@ private:
     void onReorder(int from, int to);
     void onRenameSlot(int idx);
     void onSlotEdited();
+    void onRoomEdited();
     void onBrowseField(SlotPropertiesPanel::BrowseField field);
+
+    // The experiment's signals and room impulse responses, in the Stimuli
+    // page's two pick lists: `experiment_.signal_files` / `ir_files`, to
+    // which the files the slots use are added when missing. These two
+    // vectors hold what the lists show about each path (read once).
+    struct ListedFile {
+        juce::String path;
+        juce::String detail;        // channels, length, rate
+        double sample_rate = 0.0;   // 0: the file could not be read
+        int channels = 0;
+    };
+    std::vector<ListedFile> signal_files_;
+    std::vector<ListedFile> ir_files_;
+    static ListedFile readListedFile(const juce::String& path);
+    void syncFileLists();   // adds the slots' files that are missing, fills the panel
+    void onAddFiles(SlotPropertiesPanel::BrowseField field);
+    // Files from "+ Add" or dropped on a list, by full path.
+    void addListedFiles(bool is_ir, const juce::StringArray& paths);
+    void onRemoveFile(SlotPropertiesPanel::BrowseField field, const juce::String& path);
+    void onAssignFiles();
     void onRenderThisSlot();
     void onClearBuffer();
     void onRenderAllStaleToggle();
@@ -136,10 +187,23 @@ private:
     void onPlaySequence();
     void onStop();
     void onNext();
-    void onWaitToggleChanged();
-    void onWaitSliderChanged();
-    void onPrepToggleChanged();
-    void refreshPrepButtonAppearance();
+    void onWaitChanged(bool wait_between, double seconds);
+    void onTestLoudspeakers();
+    // While the selected stimulus's movement plays, its pad's source
+    // follows the path, once per screen frame.
+    void followMovement();
+    juce::VBlankAttachment follow_ {this, [this] { followMovement(); }};
+    void updateSession();          // what plays now, on the session page
+    void updateSessionChecks();    // its "Ready to run" list
+    // The loudspeaker test: the ring index each burst plays on, in order,
+    // and how long one burst and its gap last.
+    std::vector<int> test_ring_;
+    double test_step_seconds_ = 0.0;
+    int session_device_outputs_ = -1;
+    // The room page's line under the audio device, when the device has
+    // fewer outputs than the room has loudspeakers.
+    int room_device_outputs_ = -1;
+    void updateRoomDeviceNote(int outputs);
     void onLiveToggleChanged();
     void playLive(int slot_index);
     void onRenderTrajectory();
@@ -152,6 +216,9 @@ private:
     // Menu handlers.
     void onNewExperiment();
     void onOpenExperiment();
+    // File > Open Example: the audio built into the app, written to the
+    // settings folder, and four stimuli that use it.
+    void onOpenExample();
     void onSaveExperiment();
     void onSaveExperimentAs();
     void onRecentClicked(int recent_index);

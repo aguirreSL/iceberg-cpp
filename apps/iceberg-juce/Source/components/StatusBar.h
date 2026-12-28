@@ -2,9 +2,10 @@
 
 #include <juce_gui_extra/juce_gui_extra.h>
 
-/// Bottom status bar: render counts, the selected slot's fields and a
-/// message on the right. While something plays (or a trajectory renders)
-/// its status line takes the place of the out / latency / cTime fields.
+/// Bottom status bar: render counts, what is known about the selected
+/// stimulus (one line, only the parts that have a value) and a message on
+/// the right. While something plays (or a movement renders) its status line
+/// takes the place of the stimulus's line.
 class StatusBar : public juce::Component {
 public:
     /// The selected slot. Zero channels or a negative time shows "--".
@@ -45,10 +46,7 @@ private:
     bool msg_is_error_ = true;
 
     juce::Label counts_label_   {"counts_label",   ""};
-    juce::Label ir_label_       {"ir_label",       "IR: --"};
-    juce::Label out_label_      {"out_label",      "out: --"};
-    juce::Label latency_label_  {"latency_label",  "latency: --"};
-    juce::Label ctime_label_    {"ctime_label",    "cTime: --"};
+    juce::Label fields_label_   {"fields_label",   ""};
     juce::Label playback_label_ {"playback_label", ""};
     juce::Label msg_label_      {"msg_label",      ""};
 

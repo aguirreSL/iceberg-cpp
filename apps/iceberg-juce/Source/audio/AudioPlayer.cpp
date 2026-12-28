@@ -1,5 +1,7 @@
 #include "AudioPlayer.h"
 
+#include "Binaural.h"
+
 #include "experiment/slot_config.h"
 #include "rendering/vbap_active_pair.h"
 
@@ -76,7 +78,31 @@ void AudioPlayer::stop() {
     waiting_for_next_     = false;
     wait_until_ms_        = 0;
     playing_sequence_     = false;
+    test_                 = false;
     sequence_queue_.clear();
+}
+
+void AudioPlayer::playTest(std::shared_ptr<const iceberg::Signal> buffer) {
+    stop();
+    auto* device = device_manager_.getCurrentAudioDevice();
+    if (!device || !buffer) {
+        if (onError) onError("No audio device available.");
+        return;
+    }
+    const int dev_n_out = device->getActiveOutputChannels().countNumberOfSetBits();
+    if (dev_n_out < buffer->samples.cols()) {
+        if (onError) {
+            onError("Audio device has " + std::to_string(dev_n_out) +
+                    " output channels; the room's loudspeakers need " +
+                    std::to_string(buffer->samples.cols()) + ".");
+        }
+        return;
+    }
+    auto src = std::make_unique<IcebergAudioSource>(buffer, dev_n_out, std::vector<int>{});
+    source_player_.setSource(src.get());
+    current_source_ = std::move(src);
+    test_ = true;
+    startTimer(kPollIntervalMs);
 }
 
 void AudioPlayer::next() {
@@ -105,6 +131,7 @@ double AudioPlayer::currentSlotDurationSec() const {
 
 void AudioPlayer::releaseSource() {
     live_source_ = nullptr;
+    movement_ = false;
     current_source_.reset();
 }
 
@@ -209,10 +236,10 @@ void AudioPlayer::startLive(int slot_index) {
     auto* device = device_manager_.getCurrentAudioDevice();
     const int dev_n_out = device ?
         device->getActiveOutputChannels().countNumberOfSetBits() : 0;
-    const bool prep = experiment_->play_options.preparation_mode;
+    const bool prep = binaural_ || experiment_->play_options.preparation_mode;
     if (prep && dev_n_out < 2) {
         if (onError) onError("Device has " + std::to_string(dev_n_out) +
-                             " channel; preparation mode needs 2.");
+                             " channel; a stereo or binaural preview needs 2.");
         return;
     }
     if (!prep && dev_n_out < render->n_master) {
@@ -220,12 +247,15 @@ void AudioPlayer::startLive(int slot_index) {
             onError("Audio device has " + std::to_string(dev_n_out) +
                     " output channels; live playback needs " +
                     std::to_string(render->n_master) +
-                    " (one per loudspeaker). Turn Prep mode on for a stereo preview.");
+                    " (one per loudspeaker). Turn Prep mode or Binaural on for a preview.");
         }
         return;
     }
     auto src = std::make_unique<LiveAudioSource>(
-        render, slot.source_angle_deg, prep,
+        render, slot.source_angle_deg,
+        binaural_ ? LiveAudioSource::Output::Binaural
+                  : prep ? LiveAudioSource::Output::StereoFold
+                         : LiveAudioSource::Output::Loudspeakers,
         slot.azimuth_convention == iceberg::rendering::AzimuthConvention::Clockwise);
     live_source_ = src.get();
     source_player_.setSource(src.get());
@@ -262,9 +292,19 @@ void AudioPlayer::startTrajectory(int slot_index) {
     auto* device = device_manager_.getCurrentAudioDevice();
     const int dev_n_out = device ?
         device->getActiveOutputChannels().countNumberOfSetBits() : 0;
-    const bool prep = experiment_->play_options.preparation_mode;
+    const bool prep = binaural_ || experiment_->play_options.preparation_mode;
     std::shared_ptr<const iceberg::Signal> buffer = slot.trajectory_buffer;
-    if (prep) {
+    if (binaural_) {
+        if (dev_n_out < 2) {
+            if (onError) onError("Device has " + std::to_string(dev_n_out) +
+                                 " channel; the binaural preview needs 2.");
+            return;
+        }
+        const auto& r = *slot.live_render;
+        buffer = std::make_shared<iceberg::Signal>(render_binaural(
+            *buffer, r.ls_dir, r.active_ls_numbers,
+            slot.azimuth_convention == iceberg::rendering::AzimuthConvention::Clockwise));
+    } else if (prep) {
         if (dev_n_out < 2) {
             if (onError) onError("Device has " + std::to_string(dev_n_out) +
                                  " channel; preparation mode needs 2.");
@@ -285,7 +325,7 @@ void AudioPlayer::startTrajectory(int slot_index) {
             onError("Audio device has " + std::to_string(dev_n_out) +
                     " output channels; the trajectory needs " +
                     std::to_string(buffer->samples.cols()) +
-                    ". Turn Prep mode on for a stereo preview.");
+                    ". Turn Prep mode or Binaural on for a preview.");
         }
         return;
     }
@@ -293,6 +333,7 @@ void AudioPlayer::startTrajectory(int slot_index) {
         buffer, prep ? 2 : dev_n_out, std::vector<int>{});
     source_player_.setSource(src.get());
     current_source_     = std::move(src);
+    movement_           = true;
     current_slot_index_ = slot_index;
     waiting_for_next_   = false;
     startTimer(kPollIntervalMs);
@@ -324,7 +365,28 @@ void AudioPlayer::actuallyStartPlayback(int slot_index) {
     int n_device_use = dev_n_out;
     std::vector<int> channel_map;
 
-    if (prep) {
+    if (binaural_) {
+        if (dev_n_out < 2) {
+            if (onError) {
+                onError("Device has " + std::to_string(dev_n_out) +
+                        " channel; the binaural preview needs 2.");
+            }
+            return;
+        }
+        n_device_use = 2;
+        // Every loudspeaker of the layout the render used, through the
+        // head's impulse responses (message thread; the audio thread only
+        // copies the result).
+        try {
+            const auto cfg = iceberg::experiment::slot_layout(slot);
+            buffer_view = std::make_shared<iceberg::Signal>(render_binaural(
+                *buffer_view, cfg.ls_dir, cfg.active_ls_numbers,
+                slot.azimuth_convention == iceberg::rendering::AzimuthConvention::Clockwise));
+        } catch (const std::exception& e) {
+            if (onError) onError(std::string("Binaural preview failed: ") + e.what());
+            return;
+        }
+    } else if (prep) {
         // Stereo preview: device must have at least 2 outputs; only
         // first 2 are used regardless of total device channels.
         if (dev_n_out < 2) {
@@ -433,6 +495,12 @@ void AudioPlayer::timerCallback() {
     source_player_.setSource(nullptr);
     releaseSource();
     current_slot_index_ = -1;
+    if (test_) {
+        test_ = false;
+        stopTimer();
+        if (onTestFinished) onTestFinished();
+        return;
+    }
 
     if (onSlotFinished) onSlotFinished(finished_idx);
 

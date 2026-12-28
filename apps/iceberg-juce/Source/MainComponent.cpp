@@ -3,9 +3,12 @@
 #include "Theme.h"
 #include "audio/SignalFile.h"
 
+#include "ExampleAudio.h"
+
 #include "experiment/experiment_loader.h"
 #include "experiment/slot_config.h"
 #include "io/wav_loader.h"
+#include "rendering/trajectory.h"
 #include "io/wav_writer.h"
 
 namespace {
@@ -68,41 +71,78 @@ MainComponent::MainComponent() {
     addAndMakeVisible(*menu_bar_);
    #endif
 
+    for (juce::TextButton* b : {&step_room_btn_, &step_stimuli_btn_, &step_session_btn_}) {
+        b->setClickingTogglesState(true);
+        b->setRadioGroupId(1);
+        addAndMakeVisible(*b);
+    }
+    step_room_btn_.setConnectedEdges(juce::Button::ConnectedOnRight);
+    step_stimuli_btn_.setConnectedEdges(juce::Button::ConnectedOnLeft |
+                                        juce::Button::ConnectedOnRight);
+    step_session_btn_.setConnectedEdges(juce::Button::ConnectedOnLeft);
+    step_room_btn_.setTooltip("The room: audio device, loudspeakers, calibration and the "
+                              "angle convention. Set once, for every stimulus.");
+    step_stimuli_btn_.setTooltip("The stimuli: each one's signal, impulse response, "
+                                 "position, level and movement.");
+    step_session_btn_.setTooltip("The session: play the stimuli in order.");
+    step_room_btn_.onClick    = [this] { showPage(Page::Room); };
+    step_stimuli_btn_.onClick = [this] { showPage(Page::Stimuli); };
+    step_session_btn_.onClick = [this] { showPage(Page::Session); };
+
+    addAndMakeVisible(room_panel_);
+    addAndMakeVisible(session_panel_);
     addAndMakeVisible(list_panel_);
     addAndMakeVisible(props_panel_);
     addAndMakeVisible(status_bar_);
     addAndMakeVisible(render_all_btn_);
     addAndMakeVisible(memory_label_);
-    addAndMakeVisible(play_seq_btn_);
     addAndMakeVisible(stop_btn_);
     addAndMakeVisible(next_btn_);
-    addAndMakeVisible(wait_toggle_);
-    addAndMakeVisible(wait_caption_);
-    addAndMakeVisible(wait_slider_);
-    addAndMakeVisible(prep_btn_);
+    setWantsKeyboardFocus(true);
     addAndMakeVisible(live_btn_);
     live_btn_.setClickingTogglesState(true);
     live_btn_.setTooltip(
-        "Live mode: Play live prepares the slot and plays it through the live engine; "
+        "Live mode: Listen live prepares the stimulus and plays it through the live engine; "
         "dragging the source on the pad (or the angle slider) moves it while it plays. "
-        "Held still, it sounds as the rendered slot; a moving source has no MATLAB "
-        "reference. Needs one output per loudspeaker, or Prep mode for a stereo fold-down.");
+        "Held still, it sounds as the rendered stimulus; a moving source has no MATLAB "
+        "reference. Needs one output per loudspeaker, or the Stereo or Binaural output.");
 
-    // Prep-mode button is a click-toggle so the visual state is
-    // unambiguous even at a glance. ON state uses an accent colour
-    // so the user sees immediately they're in stereo preview.
-    prep_btn_.setClickingTogglesState(true);
+    // The output: three joined buttons, one on. The two previews light in
+    // another colour than the loudspeakers, so a session about to run on a
+    // preview shows at a glance.
+    output_caption_.setFont(juce::FontOptions{13.0f});
+    output_caption_.setJustificationType(juce::Justification::centredRight);
+    addAndMakeVisible(output_caption_);
+    for (juce::TextButton* b : {&out_speakers_btn_, &out_stereo_btn_, &out_binaural_btn_}) {
+        b->setClickingTogglesState(true);
+        b->setRadioGroupId(3);
+        addAndMakeVisible(*b);
+    }
+    out_speakers_btn_.setConnectedEdges(juce::Button::ConnectedOnRight);
+    out_stereo_btn_.setConnectedEdges(juce::Button::ConnectedOnLeft |
+                                      juce::Button::ConnectedOnRight);
+    out_binaural_btn_.setConnectedEdges(juce::Button::ConnectedOnLeft);
+    out_speakers_btn_.setTooltip("Plays on the room's loudspeakers, one output per "
+                                 "loudspeaker: what a session runs on.");
+    out_stereo_btn_.setTooltip("Preparation mode: a stereo fold-down of the loudspeakers, for "
+                               "working without the room. Saved with the experiment.");
+    out_binaural_btn_.setTooltip(
+        "Binaural preview, for headphones: each loudspeaker of the render is heard from "
+        "its direction around a head (a head and torso simulator, one direction every 15 "
+        "degrees). The head does not follow yours and the level is not calibrated: it is "
+        "for checking a stimulus, not for measuring. Not saved with the experiment.");
+    out_speakers_btn_.onClick = [this] { setOutput(Output::Loudspeakers, true); };
+    out_stereo_btn_.onClick   = [this] { setOutput(Output::Stereo, true); };
+    out_binaural_btn_.onClick = [this] { setOutput(Output::Binaural, true); };
 
+    render_all_btn_.setTooltip("Renders every stimulus that changed since its last render "
+                               "(or was never rendered). While it runs, cancels it.");
     memory_label_.setFont(juce::FontOptions{12.0f});
     memory_label_.setJustificationType(juce::Justification::centredRight);
+    memory_label_.setTooltip("The memory the renders hold, of the budget set in "
+                             "Experiment > Memory Budget.");
 
-    wait_caption_.setFont(juce::FontOptions{12.0f});
     applyColours();
-    wait_slider_.setSliderStyle(juce::Slider::LinearHorizontal);
-    wait_slider_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 50, 20);
-    wait_slider_.setRange(0.0, 10.0, 0.1);
-    wait_slider_.setValue(0.0, juce::dontSendNotification);
-    wait_slider_.setTextValueSuffix(" s");
 
     // Default startup: 1 empty slot so the user sees the editor wired up.
     experiment_.name = "Untitled Experiment";
@@ -121,8 +161,36 @@ MainComponent::MainComponent() {
     list_panel_.onReorder          = [this](int f, int t) { onReorder(f, t); };
     list_panel_.onRenameSlot       = [this](int i)  { onRenameSlot(i); };
 
+    room_panel_.setExperiment(&experiment_);
+    room_panel_.onRoomEdited = [this] { onRoomEdited(); };
+    room_panel_.onBrowseLayout = [this] {
+        onBrowseField(SlotPropertiesPanel::BrowseField::Layout);
+    };
+    room_panel_.onBrowseCalibration = [this] {
+        onBrowseField(SlotPropertiesPanel::BrowseField::Calibration);
+    };
+    room_panel_.onAudioSettings = [this] { onAudioSettings(); };
+    room_panel_.onCalibrateRoom = [this] { onCalibrateRoom(); };
+    room_panel_.onTestLoudspeakers = [this] { onTestLoudspeakers(); };
+
+    session_panel_.onPlay = [this] { onPlaySequence(); };
+    session_panel_.onStop = [this] { onStop(); };
+    session_panel_.onNext = [this] { onNext(); };
+    session_panel_.onWaitChanged = [this](bool wait, double s) { onWaitChanged(wait, s); };
+    session_panel_.onFix = [this](SessionPanel::Fix fix) {
+        showPage(fix == SessionPanel::Fix::Room ? Page::Room : Page::Stimuli);
+    };
+    session_panel_.setWait(experiment_.play_options.wait_between_slots,
+                           experiment_.play_options.wait_seconds);
+
     props_panel_.onSlotEdited      = [this] { onSlotEdited(); };
-    props_panel_.onBrowseRequested = [this](auto field) { onBrowseField(field); };
+    props_panel_.onAddFiles    = [this](auto field) { onAddFiles(field); };
+    props_panel_.onDropFiles   = [this](auto field, const juce::StringArray& paths) {
+        addListedFiles(field == SlotPropertiesPanel::BrowseField::IR, paths);
+    };
+    props_panel_.onRemoveFile  = [this](auto field, const juce::String& p) { onRemoveFile(field, p); };
+    props_panel_.onAssign      = [this] { onAssignFiles(); };
+    props_panel_.onNewStimulus = [this] { onAddSlot(); };
     props_panel_.onRenderThisSlot  = [this] { onRenderThisSlot(); };
     props_panel_.onClearBuffer     = [this] { onClearBuffer(); };
     props_panel_.onPlayThisSlot    = [this] { onPlayThisSlot(); };
@@ -156,6 +224,10 @@ MainComponent::MainComponent() {
         status_bar_.setPlaybackStatus("Press Next to continue.");
         updatePlaybackButtons();
     };
+    player_.onTestFinished = [this] {
+        room_panel_.setTesting(-1);
+        updatePlaybackButtons();
+    };
     player_.onError = [this](const std::string& msg) {
         status_bar_.setError(juce::String(msg));
         list_panel_.setCurrentlyPlayingIndex(-1);
@@ -163,26 +235,19 @@ MainComponent::MainComponent() {
     };
 
     render_all_btn_.onClick = [this] { onRenderAllStaleToggle(); };
-    play_seq_btn_  .onClick = [this] { onPlaySequence(); };
     stop_btn_      .onClick = [this] { onStop(); };
     next_btn_      .onClick = [this] { onNext(); };
-    wait_toggle_.onClick      = [this] { onWaitToggleChanged(); };
-    wait_slider_.onValueChange = [this] { onWaitSliderChanged(); };
-    prep_btn_.onClick         = [this] { onPrepToggleChanged(); };
     live_btn_.onClick         = [this] { onLiveToggleChanged(); };
 
-    wait_toggle_.setToggleState(experiment_.play_options.wait_between_slots,
-                                juce::dontSendNotification);
-    prep_btn_   .setToggleState(experiment_.play_options.preparation_mode,
-                                juce::dontSendNotification);
-    refreshPrepButtonAppearance();
+    setOutput(experiment_.play_options.preparation_mode ? Output::Stereo : Output::Loudspeakers,
+              false);
 
     list_panel_.setSelectedIndex(0);
     selectSlot(0);
     updateStatusCounts();
     updateMemoryLabel();
     updateRenderAllButton();
-    updatePlaybackButtons();
+    showPage(Page::Stimuli);
     updatePlaybackStatus();
 
     // Polls AudioPlayer position for "Playing Slot N (M:SS / M:SS)".
@@ -250,30 +315,53 @@ void MainComponent::lookAndFeelChanged() {
 // the look and feel's scheme.
 void MainComponent::applyColours() {
     const iceberg::juce_app::Palette& p = iceberg::juce_app::theme();
-    for (juce::TextButton* b : {&live_btn_, &prep_btn_}) {
+    for (juce::TextButton* b : {&live_btn_, &out_stereo_btn_, &out_binaural_btn_}) {
         b->setColour(juce::TextButton::buttonColourId, p.button_off);
         b->setColour(juce::TextButton::textColourOnId, p.on_text);
     }
+    out_speakers_btn_.setColour(juce::TextButton::buttonColourId, p.button_off);
+    out_speakers_btn_.setColour(juce::TextButton::buttonOnColourId, p.segment_on);
+    out_speakers_btn_.setColour(juce::TextButton::textColourOnId, p.segment_on_text);
+    for (juce::TextButton* b : {&out_speakers_btn_, &out_stereo_btn_, &out_binaural_btn_}) {
+        b->setColour(juce::TextButton::textColourOffId, p.text_dim);
+    }
+    output_caption_.setColour(juce::Label::textColourId, p.text_dim);
+    for (juce::TextButton* b : {&step_room_btn_, &step_stimuli_btn_, &step_session_btn_}) {
+        b->setColour(juce::TextButton::buttonColourId, p.button_off);
+        b->setColour(juce::TextButton::buttonOnColourId, p.segment_on);
+        b->setColour(juce::TextButton::textColourOffId, p.text_dim);
+        b->setColour(juce::TextButton::textColourOnId, p.segment_on_text);
+    }
     live_btn_.setColour(juce::TextButton::buttonOnColourId, p.live_on);
-    prep_btn_.setColour(juce::TextButton::buttonOnColourId, p.prep_on);
+    out_stereo_btn_.setColour(juce::TextButton::buttonOnColourId, p.prep_on);
+    out_binaural_btn_.setColour(juce::TextButton::buttonOnColourId, p.prep_on);
     memory_label_.setColour(juce::Label::textColourId, p.text_dim);
-    wait_caption_.setColour(juce::Label::textColourId, p.text_dim);
     repaint();
 }
 
 void MainComponent::timerCallback() {
     updatePlaybackStatus();
+    updateSession();
+    // The loudspeaker test: light the one whose burst plays now.
+    if (player_.isTest() && test_step_seconds_ > 0.0 && !test_ring_.empty()) {
+        const auto step = static_cast<size_t>(player_.currentSlotPositionSec() / test_step_seconds_);
+        room_panel_.setTesting(test_ring_[std::min(step, test_ring_.size() - 1)]);
+    }
     refreshMenuIfChanged();
     updateSlotFields();
 }
 
-// The status bar's fields for the selected slot, refreshed by the timer
-// like the menu: the IR file (its header, read once per path), the render
+// The status bar's fields for the selected slot (and the room page's
+// device line), refreshed by the timer like the menu: the IR file (its header, read once per path), the render
 // (output and the split time it used) and the device's output latency.
 void MainComponent::updateSlotFields() {
     StatusBar::SlotFields f;
+    juce::String device_text = "(no audio device)";
     if (juce::AudioIODevice* device = player_.getDeviceManager().getCurrentAudioDevice()) {
         const double fs = device->getCurrentSampleRate();
+        device_text = device->getName() + "  (" +
+                      juce::String(device->getActiveOutputChannels().countNumberOfSetBits()) +
+                      " outputs, " + juce::String(fs / 1000.0, 1) + " kHz)";
         // What the device reports plus one buffer, the delay a sample
         // written by the player waits before it leaves the interface.
         if (fs > 0.0) {
@@ -312,6 +400,34 @@ void MainComponent::updateSlotFields() {
         }
     }
     status_bar_.setSlotFields(f);
+    room_panel_.setDeviceText(device_text);
+    if (page_ == Page::Room) {
+        juce::AudioIODevice* device = player_.getDeviceManager().getCurrentAudioDevice();
+        const int outputs =
+            device ? device->getActiveOutputChannels().countNumberOfSetBits() : 0;
+        if (outputs != room_device_outputs_) updateRoomDeviceNote(outputs);
+    }
+}
+
+// The room page says so, beside the device, when the device cannot play the
+// room: where it is put right (the session page's checks say it too).
+void MainComponent::updateRoomDeviceNote(int outputs) {
+    room_device_outputs_ = outputs;
+    juce::String note;
+    if (!experiment_.slots.empty()) {
+        try {
+            const int needed = static_cast<int>(
+                iceberg::experiment::slot_layout(experiment_.slots.front()).ls_array.size());
+            if (outputs < needed) {
+                note = "This device has " + juce::String(outputs) + " output" +
+                       (outputs == 1 ? "" : "s") + "; the room needs " + juce::String(needed) +
+                       ". Change the device, or use the Stereo or Binaural output to prepare.";
+            }
+        } catch (...) {
+            // An unreadable layout: the drawing says so.
+        }
+    }
+    room_panel_.setDeviceNote(note);
 }
 
 // The macOS menu bar keeps the enabled states of its last getMenuForIndex()
@@ -342,39 +458,299 @@ void MainComponent::resized() {
     constexpr int kStatusHeight = 28;
     status_bar_.setBounds(area.removeFromBottom(kStatusHeight));
 
-    // Top action bar (32 px): Render All Stale + memory label.
-    constexpr int kTopBar = 32;
-    auto top = area.removeFromTop(kTopBar).reduced(8, 4);
-    render_all_btn_.setBounds(top.removeFromLeft(220));
-    top.removeFromLeft(8);
+    // The bar at the top: the three steps on the left; on the right what
+    // holds on every page (Stop, Next while the sequence waits, the modes,
+    // Render all), the renders' memory in between.
+    constexpr int kTopBar = 44;
+    auto top = area.removeFromTop(kTopBar).reduced(8, 7);
+    for (juce::TextButton* b : {&step_room_btn_, &step_stimuli_btn_, &step_session_btn_}) {
+        b->setBounds(top.removeFromLeft(100));
+    }
+    top.removeFromLeft(12);
+    render_all_btn_.setBounds(top.removeFromRight(124));
+    top.removeFromRight(12);
+    if (out_speakers_btn_.isVisible()) {
+        out_binaural_btn_.setBounds(top.removeFromRight(76));
+        out_stereo_btn_.setBounds(top.removeFromRight(66));
+        out_speakers_btn_.setBounds(top.removeFromRight(104));
+        output_caption_.setBounds(top.removeFromRight(54));
+        top.removeFromRight(6);
+    }
+    if (live_btn_.isVisible()) {
+        live_btn_.setBounds(top.removeFromRight(56));
+        top.removeFromRight(8);
+    }
+    stop_btn_.setBounds(top.removeFromRight(60));
+    top.removeFromRight(8);
+    if (next_btn_.isVisible()) {
+        next_btn_.setBounds(top.removeFromRight(64));
+        top.removeFromRight(8);
+    }
+    // The memory line shows where it fits whole.
+    memory_label_.setVisible(top.getWidth() >= 140);
     memory_label_.setBounds(top);
 
-    // Playback bar (32 px): Play sequence / Stop / Next + Wait toggle + slider.
-    auto pb = area.removeFromTop(kTopBar).reduced(8, 4);
-    play_seq_btn_.setBounds(pb.removeFromLeft(120));
-    pb.removeFromLeft(6);
-    stop_btn_    .setBounds(pb.removeFromLeft(70));
-    pb.removeFromLeft(6);
-    next_btn_    .setBounds(pb.removeFromLeft(70));
-    pb.removeFromLeft(16);
-    wait_toggle_ .setBounds(pb.removeFromLeft(170));
-    pb.removeFromLeft(6);
-    wait_caption_.setBounds(pb.removeFromLeft(48));
-    // Prep button on the right edge so it's visually separated.
-    prep_btn_    .setBounds(pb.removeFromRight(150));
-    pb.removeFromRight(8);
-    live_btn_    .setBounds(pb.removeFromRight(100));
-    pb.removeFromRight(8);
-    wait_slider_ .setBounds(pb);
-
+    if (page_ == Page::Room) {
+        room_panel_.setBounds(area);
+        return;
+    }
     constexpr int kListWidth = 320;
-    list_panel_ .setBounds(area.removeFromLeft(kListWidth));
-    props_panel_.setBounds(area);
+    list_panel_.setBounds(area.removeFromLeft(kListWidth));
+    if (page_ == Page::Stimuli) {
+        props_panel_.setBounds(area);
+        return;
+    }
+
+    session_panel_.setBounds(area);
+}
+
+// One page at a time. The list is on Stimuli and Session; Live belongs to
+// Listen, so it shows on Stimuli; the output on both pages that play.
+void MainComponent::showPage(Page page) {
+    page_ = page;
+    step_room_btn_   .setToggleState(page == Page::Room,    juce::dontSendNotification);
+    step_stimuli_btn_.setToggleState(page == Page::Stimuli, juce::dontSendNotification);
+    step_session_btn_.setToggleState(page == Page::Session, juce::dontSendNotification);
+    room_panel_ .setVisible(page == Page::Room);
+    list_panel_ .setVisible(page != Page::Room);
+    props_panel_.setVisible(page == Page::Stimuli);
+    live_btn_   .setVisible(page == Page::Stimuli);
+    for (juce::Component* comp : std::initializer_list<juce::Component*>{
+             &output_caption_, &out_speakers_btn_, &out_stereo_btn_, &out_binaural_btn_}) {
+        comp->setVisible(page != Page::Room);
+    }
+    list_panel_.setEditable(page == Page::Stimuli);
+    session_panel_.setVisible(page == Page::Session);
+    updatePlaybackButtons();
+    resized();
+    if (page == Page::Session) {
+        session_device_outputs_ = -1;   // the checks are made again
+        updateSession();
+        if (isShowing()) grabKeyboardFocus();
+    }
+    if (page == Page::Room) room_device_outputs_ = -1;   // and the room's note
+}
+
+// One of the three outputs. The preparation mode is the experiment's (and
+// saved with it); binaural is the session's.
+void MainComponent::setOutput(Output output, bool from_user) {
+    output_ = output;
+    out_speakers_btn_.setToggleState(output == Output::Loudspeakers, juce::dontSendNotification);
+    out_stereo_btn_  .setToggleState(output == Output::Stereo,       juce::dontSendNotification);
+    out_binaural_btn_.setToggleState(output == Output::Binaural,     juce::dontSendNotification);
+    player_.setBinaural(output == Output::Binaural);
+    const bool prep = output == Output::Stereo;
+    if (from_user && experiment_.play_options.preparation_mode != prep) {
+        experiment_.play_options.preparation_mode = prep;
+        markDirty();
+    }
+    updateSessionChecks();
+}
+
+void MainComponent::followMovement() {
+    const int idx = player_.currentSlotIndex();
+    if (player_.isMovement() && player_.isPlaying() && idx == current_slot_index_ && idx >= 0 &&
+        idx < static_cast<int>(experiment_.slots.size())) {
+        const auto& path = experiment_.slots[static_cast<size_t>(idx)].trajectory;
+        if (!path.empty()) {
+            props_panel_.followAngle(
+                iceberg::rendering::trajectory_angle(path, player_.currentSlotPositionSec()));
+            return;
+        }
+    }
+    props_panel_.stopFollowing();
+}
+
+bool MainComponent::keyPressed(const juce::KeyPress& key) {
+    if (page_ == Page::Stimuli && current_slot_index_ >= 0) {
+        if (key == juce::KeyPress('r', juce::ModifierKeys::commandModifier, 0)) {
+            const auto& s = experiment_.slots[static_cast<size_t>(current_slot_index_)];
+            if (!s.signal_path.empty() && !s.ir_path.empty()) onRenderThisSlot();
+            return true;
+        }
+        if (key == juce::KeyPress('d', juce::ModifierKeys::commandModifier, 0)) {
+            onDuplicateSlot(current_slot_index_);
+            return true;
+        }
+    }
+    if (page_ != Page::Session) return false;
+    if (key == juce::KeyPress::spaceKey) {
+        if (player_.isPlaying() || player_.isWaitingForNext()) onStop();
+        else if (anyRenderedSlot())                            onPlaySequence();
+        return true;
+    }
+    if (key == juce::KeyPress::rightKey && player_.isWaitingForNext()) {
+        onNext();
+        return true;
+    }
+    return false;
+}
+
+// The room page's test: a burst of noise on each loudspeaker in turn, in
+// the order of the output channels, at the device's rate. Pressed while a
+// test plays, it stops it.
+void MainComponent::onTestLoudspeakers() {
+    if (player_.isTest()) {
+        onStop();
+        return;
+    }
+    if (experiment_.slots.empty()) return;
+    juce::AudioIODevice* device = player_.getDeviceManager().getCurrentAudioDevice();
+    if (device == nullptr) {
+        status_bar_.setError("No audio device available.");
+        return;
+    }
+    iceberg::rendering::ConfigSetup cfg;
+    try {
+        cfg = iceberg::experiment::slot_layout(experiment_.slots.front());
+    } catch (const std::exception& e) {
+        status_bar_.setError("The loudspeaker layout is not readable: " +
+                             juce::String::fromUTF8(e.what()));
+        return;
+    }
+    constexpr double kBurst = 0.6, kGap = 0.3, kFade = 0.02;
+    constexpr float kRms = 0.0316f;                       // -30 dBFS
+    const double fs = device->getCurrentSampleRate();
+    const auto n_burst = static_cast<Eigen::Index>(kBurst * fs);
+    const auto n_step  = static_cast<Eigen::Index>((kBurst + kGap) * fs);
+    const auto n_fade  = static_cast<Eigen::Index>(kFade * fs);
+
+    // The active loudspeakers by output channel (0-based ring index).
+    test_ring_.clear();
+    for (Eigen::Index k = 0; k < cfg.active_ls_numbers.size(); ++k) {
+        test_ring_.push_back(cfg.active_ls_numbers(k) - 1);
+    }
+    std::sort(test_ring_.begin(), test_ring_.end());
+    test_step_seconds_ = kBurst + kGap;
+
+    auto buffer = std::make_shared<iceberg::Signal>();
+    buffer->sample_rate = fs;
+    buffer->samples = Eigen::MatrixXf::Zero(
+        n_step * static_cast<Eigen::Index>(test_ring_.size()), cfg.ls_array.size());
+    juce::Random random(1);
+    // Uniform noise in [-1, 1] has an rms of 1 / sqrt(3).
+    const float scale = kRms * std::sqrt(3.0f);
+    for (size_t i = 0; i < test_ring_.size(); ++i) {
+        const auto start = n_step * static_cast<Eigen::Index>(i);
+        for (Eigen::Index n = 0; n < n_burst; ++n) {
+            const Eigen::Index edge = std::min(n, n_burst - 1 - n);
+            const float fade = edge < n_fade ? static_cast<float>(edge) / static_cast<float>(n_fade)
+                                             : 1.0f;
+            buffer->samples(start + n, test_ring_[i]) =
+                scale * fade * (2.0f * random.nextFloat() - 1.0f);
+        }
+    }
+    status_bar_.setError("");
+    player_.playTest(buffer);
+    if (player_.isTest()) room_panel_.setTesting(test_ring_.front());
+    updatePlaybackButtons();
+}
+
+// The session page, refreshed by the timer: what plays and how far it is,
+// and the checks again when the device's outputs change.
+void MainComponent::updateSession() {
+    if (page_ != Page::Session) return;
+    const int n = static_cast<int>(experiment_.slots.size());
+    const int idx = player_.currentSlotIndex();
+    if (player_.isPlaying() && idx >= 0 && idx < n) {
+        const auto& s = experiment_.slots[static_cast<size_t>(idx)];
+        const double dur = player_.currentSlotDurationSec();
+        session_panel_.setNowPlaying(
+            "PLAYING " + juce::String(idx + 1) + " OF " + juce::String(n),
+            juce::String::fromUTF8(s.name.c_str()),
+            juce::String(s.source_angle_deg, 0) + " deg, " + juce::String(s.level_db, 1) +
+                (s.use_full_scale ? " dBFS" : " dB SPL"),
+            dur > 0.0 ? player_.currentSlotPositionSec() / dur : -1.0);
+    } else if (player_.isWaitingForNext()) {
+        session_panel_.setNowPlaying("WAITING", "Press Next to continue", "", -1.0);
+    } else {
+        int rendered = 0;
+        for (const auto& s : experiment_.slots) {
+            if (s.is_rendered && s.output_buffer) ++rendered;
+        }
+        session_panel_.setNowPlaying(
+            "READY", "Nothing playing",
+            juce::String(rendered) + " of " + juce::String(n) + " stimuli will play.", -1.0);
+    }
+    juce::AudioIODevice* device = player_.getDeviceManager().getCurrentAudioDevice();
+    const int outputs =
+        device ? device->getActiveOutputChannels().countNumberOfSetBits() : 0;
+    if (outputs != session_device_outputs_) {
+        session_device_outputs_ = outputs;
+        updateSessionChecks();
+    }
+}
+
+// "Ready to run": the renders, the device's outputs against what the room
+// (or the preview mode) needs, and the calibration.
+void MainComponent::updateSessionChecks() {
+    if (page_ != Page::Session) return;
+    using Mark = SessionPanel::Mark;
+    using Fix = SessionPanel::Fix;
+    std::vector<SessionPanel::Check> checks;
+    const int n = static_cast<int>(experiment_.slots.size());
+    int ready = 0;
+    for (const auto& s : experiment_.slots) {
+        if (s.is_rendered && !s.is_stale) ++ready;
+    }
+    if (n == 0)          checks.push_back({Mark::Bad, "There are no stimuli.", Fix::Stimuli});
+    else if (ready == n) checks.push_back({Mark::Good, "All " + juce::String(n) +
+                                                           " stimuli are rendered."});
+    else checks.push_back({ready == 0 ? Mark::Bad : Mark::Warn,
+                           juce::String(n - ready) + " of " + juce::String(n) +
+                               " stimuli are not rendered: press Render all.",
+                           Fix::Stimuli});
+
+    juce::AudioIODevice* device = player_.getDeviceManager().getCurrentAudioDevice();
+    const int outputs =
+        device ? device->getActiveOutputChannels().countNumberOfSetBits() : 0;
+    const bool preview = output_ != Output::Loudspeakers;
+    int needed = 2;
+    if (!preview && n > 0) {
+        try {
+            needed = static_cast<int>(
+                iceberg::experiment::slot_layout(experiment_.slots.front()).ls_array.size());
+        } catch (...) {
+            needed = -1;
+        }
+    }
+    if (device == nullptr) {
+        checks.push_back({Mark::Bad, "No audio device.", Fix::Room});
+    } else if (needed < 0) {
+        checks.push_back({Mark::Bad, "The loudspeaker layout is not readable.", Fix::Room});
+    } else if (preview) {
+        checks.push_back({outputs >= 2 ? Mark::Warn : Mark::Bad,
+                          juce::String(output_ == Output::Binaural ? "Binaural" : "Stereo") +
+                              " output: a preview on 2 outputs, not the loudspeakers."});
+    } else if (outputs >= needed) {
+        checks.push_back({Mark::Good, "The audio device has the " + juce::String(needed) +
+                                          " outputs the room needs."});
+    } else {
+        checks.push_back({Mark::Bad, "The audio device has " + juce::String(outputs) +
+                                         " outputs; the room needs " + juce::String(needed) + ".",
+                          Fix::Room});
+    }
+
+    if (n > 0) {
+        const auto& room = experiment_.slots.front();
+        if (room.use_full_scale) {
+            checks.push_back({Mark::Warn, "No calibration: levels are in dBFS, not dB SPL.",
+                              Fix::Room});
+        } else if (room.cal_path.has_value()) {
+            checks.push_back({Mark::Good, "Calibration: " +
+                                              juce::File(juce::String::fromUTF8(
+                                                  room.cal_path->c_str())).getFileName() + "."});
+        } else {
+            checks.push_back({Mark::Bad, "Full scale is off and no calibration file is "
+                                         "selected.", Fix::Room});
+        }
+    }
+    session_panel_.setChecks(std::move(checks));
 }
 
 iceberg::experiment::Slot MainComponent::makeDefaultSlot(int slot_number) {
     iceberg::experiment::Slot s;
-    s.name             = "Slot " + std::to_string(slot_number);
+    s.name             = "Stimulus " + std::to_string(slot_number);
     s.source_angle_deg = 0.0;
     // Default slot uses full-scale mode (cal_path nullopt), so the
     // level field is interpreted in dBFS. -20 dBFS is a safe headroom
@@ -387,6 +763,7 @@ iceberg::experiment::Slot MainComponent::makeDefaultSlot(int slot_number) {
 
 void MainComponent::selectSlot(int idx) {
     current_slot_index_ = idx;
+    syncFileLists();
     if (idx >= 0 && idx < static_cast<int>(experiment_.slots.size())) {
         props_panel_.setSlot(&experiment_.slots[static_cast<size_t>(idx)]);
     } else {
@@ -400,15 +777,203 @@ void MainComponent::onSlotSelected(int idx) {
     selectSlot(idx);
 }
 
+// A new stimulus, from the Stimuli page's picks: the picked signal and
+// impulse response, and the angle, level and IR format of the selected
+// stimulus (what the panel shows). With nothing picked it starts empty.
 void MainComponent::onAddSlot() {
     const int n = static_cast<int>(experiment_.slots.size());
-    experiment_.slots.push_back(makeDefaultSlot(n + 1));
+    iceberg::experiment::Slot slot = makeDefaultSlot(n + 1);
+    if (current_slot_index_ >= 0 && current_slot_index_ < n) {
+        const auto& shown = experiment_.slots[static_cast<size_t>(current_slot_index_)];
+        slot.source_angle_deg = shown.source_angle_deg;
+        slot.level_db         = shown.level_db;
+        slot.ambisonic_format = shown.ambisonic_format;
+    }
+    const juce::String ir = props_panel_.pickedIr();
+    if (ir.isNotEmpty()) {
+        const auto exp_fs =
+            iceberg::juce_app::RenderOrchestrator::getExperimentSampleRate(experiment_, -1);
+        const double fs = readListedFile(ir).sample_rate;
+        if (exp_fs && fs > 0.0 && std::abs(*exp_fs - fs) > 0.5) {
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::AlertWindow::WarningIcon, "Sample rate mismatch",
+                "The experiment's IRs are at " + juce::String(*exp_fs, 0) +
+                    " Hz; the picked IR is at " + juce::String(fs, 0) +
+                    " Hz. All stimuli play on one device, so their IRs must share a rate.");
+            return;
+        }
+    }
+    slot.signal_path = props_panel_.pickedSignal().toStdString();
+    slot.ir_path     = ir.toStdString();
+    experiment_.slots.push_back(std::move(slot));
+    // A new stimulus plays in the experiment's room.
+    if (n > 0) RoomPanel::copyRoom(experiment_.slots.front(), experiment_.slots.back());
     orchestrator_.resyncSlotCount();
     list_panel_.refresh();
+    room_panel_.refresh();
     selectSlot(n);
     updateStatusCounts();
     updateRenderAllButton();
     markDirty();
+}
+
+// What the pick lists show about a file: its header, read with JUCE's
+// readers (the formats a signal may come in).
+MainComponent::ListedFile MainComponent::readListedFile(const juce::String& path) {
+    ListedFile f;
+    f.path = path;
+    f.detail = "(not readable)";
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    if (std::unique_ptr<juce::AudioFormatReader> reader{formats.createReaderFor(juce::File(path))}) {
+        f.sample_rate = reader->sampleRate;
+        f.channels = static_cast<int>(reader->numChannels);
+        const double seconds = reader->sampleRate > 0.0
+            ? static_cast<double>(reader->lengthInSamples) / reader->sampleRate : 0.0;
+        f.detail = juce::String(f.channels) + " ch, " + juce::String(seconds, 2) + " s, " +
+                   juce::String(f.sample_rate / 1000.0, 1) + " kHz";
+    }
+    return f;
+}
+
+// The experiment's two lists are the truth; a slot's file that is not
+// listed yet joins its list. Each path's header is read once.
+void MainComponent::syncFileLists() {
+    auto sync = [](std::vector<std::string>& paths, std::vector<ListedFile>& shown) {
+        std::vector<ListedFile> next;
+        for (const std::string& p : paths) {
+            const juce::String path = juce::String::fromUTF8(p.c_str());
+            const auto known = std::find_if(shown.begin(), shown.end(),
+                                            [&path](const ListedFile& f) { return f.path == path; });
+            next.push_back(known != shown.end() ? *known : readListedFile(path));
+        }
+        shown = std::move(next);
+    };
+    auto listSlotFile = [](std::vector<std::string>& paths, const std::string& p) {
+        if (!p.empty() && std::find(paths.begin(), paths.end(), p) == paths.end()) {
+            paths.push_back(p);
+        }
+    };
+    for (const auto& s : experiment_.slots) {
+        listSlotFile(experiment_.signal_files, s.signal_path);
+        listSlotFile(experiment_.ir_files, s.ir_path);
+    }
+    sync(experiment_.signal_files, signal_files_);
+    sync(experiment_.ir_files, ir_files_);
+    auto items = [](const std::vector<ListedFile>& files) {
+        std::vector<FilePickList::Item> out;
+        for (const auto& f : files) out.push_back({f.path, f.detail});
+        return out;
+    };
+    props_panel_.setFiles(items(signal_files_), items(ir_files_));
+}
+
+// "+ Add" of a pick list: several files at once. A file that cannot be
+// read, or an IR at another rate than the experiment's, is left out and
+// named. The first file added becomes the pick; nothing is assigned.
+void MainComponent::onAddFiles(SlotPropertiesPanel::BrowseField field) {
+    using F = SlotPropertiesPanel::BrowseField;
+    const bool is_ir = field == F::IR;
+    active_chooser_ = std::make_unique<juce::FileChooser>(
+        is_ir ? "Add room impulse responses (.wav, B-format)" : "Add signals", juce::File{},
+        is_ir ? juce::String("*.wav") : iceberg::juce_app::audio::signal_file_wildcard());
+    active_chooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
+            juce::FileBrowserComponent::canSelectMultipleItems,
+        [this, is_ir](const juce::FileChooser& fc) {
+            juce::StringArray paths;
+            for (const juce::File& file : fc.getResults()) paths.add(file.getFullPathName());
+            addListedFiles(is_ir, paths);
+        });
+}
+
+void MainComponent::addListedFiles(bool is_ir, const juce::StringArray& paths) {
+    auto& files = is_ir ? experiment_.ir_files : experiment_.signal_files;
+    const auto exp_fs =
+        iceberg::juce_app::RenderOrchestrator::getExperimentSampleRate(experiment_, -1);
+    juce::String first_added;
+    juce::StringArray left_out;
+    for (const juce::String& path : paths) {
+        const juce::File file(path);
+        const std::string utf8 = path.toStdString();
+        if (std::find(files.begin(), files.end(), utf8) != files.end()) {
+            if (first_added.isEmpty()) first_added = path;
+            continue;
+        }
+        const ListedFile f = readListedFile(path);
+        if (f.sample_rate <= 0.0) {
+            left_out.add(file.getFileName() + ": cannot be read");
+            continue;
+        }
+        if (is_ir && exp_fs && std::abs(*exp_fs - f.sample_rate) > 0.5) {
+            left_out.add(file.getFileName() + ": " + juce::String(f.sample_rate, 0) +
+                         " Hz, the experiment's IRs are at " + juce::String(*exp_fs, 0) + " Hz");
+            continue;
+        }
+        files.push_back(utf8);
+        if (first_added.isEmpty()) first_added = path;
+        markDirty();
+    }
+    syncFileLists();
+    if (first_added.isNotEmpty()) {
+        props_panel_.setPicks(is_ir ? props_panel_.pickedSignal() : first_added,
+                              is_ir ? first_added : props_panel_.pickedIr());
+    }
+    if (!left_out.isEmpty()) {
+        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                                               "Files left out",
+                                               left_out.joinIntoString("\n"));
+    }
+}
+
+void MainComponent::onRemoveFile(SlotPropertiesPanel::BrowseField field, const juce::String& path) {
+    const bool is_ir = field == SlotPropertiesPanel::BrowseField::IR;
+    for (const auto& s : experiment_.slots) {
+        if (juce::String::fromUTF8((is_ir ? s.ir_path : s.signal_path).c_str()) == path) {
+            status_bar_.setMessage(juce::File(path).getFileName() + " is used by " +
+                                   juce::String::fromUTF8(s.name.c_str()) +
+                                   ": it stays in the list.");
+            return;
+        }
+    }
+    auto& files = is_ir ? experiment_.ir_files : experiment_.signal_files;
+    files.erase(std::remove(files.begin(), files.end(), path.toStdString()), files.end());
+    markDirty();
+    syncFileLists();
+    selectSlot(current_slot_index_);   // the picks go back to the stimulus's files
+}
+
+// The picked signal and impulse response go to the selected stimulus.
+void MainComponent::onAssignFiles() {
+    const int idx = current_slot_index_;
+    if (idx < 0 || idx >= static_cast<int>(experiment_.slots.size())) return;
+    auto& slot = experiment_.slots[static_cast<size_t>(idx)];
+    const std::string signal = props_panel_.pickedSignal().toStdString();
+    const std::string ir     = props_panel_.pickedIr().toStdString();
+    if (ir != slot.ir_path && !ir.empty()) {
+        // All slots play on one device, so their IRs share a rate.
+        const auto exp_fs =
+            iceberg::juce_app::RenderOrchestrator::getExperimentSampleRate(experiment_, idx);
+        const double fs = readListedFile(props_panel_.pickedIr()).sample_rate;
+        if (exp_fs && fs > 0.0 && std::abs(*exp_fs - fs) > 0.5) {
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::AlertWindow::WarningIcon, "Sample rate mismatch",
+                "The experiment's IRs are at " + juce::String(*exp_fs, 0) +
+                    " Hz; the picked IR is at " + juce::String(fs, 0) +
+                    " Hz. All stimuli play on one device, so their IRs must share a rate.");
+            return;
+        }
+    }
+    slot.signal_path = signal;
+    slot.ir_path = ir;
+    slot.is_stale = true;
+    onSlotEdited();
+    selectSlot(idx);
+    const int channels = readListedFile(props_panel_.pickedSignal()).channels;
+    if (channels > 1) {
+        status_bar_.setMessage("The signal has " + juce::String(channels) +
+                               " channels: only the first is used.");
+    }
 }
 
 void MainComponent::onRemoveSlot(int idx) {
@@ -416,7 +981,7 @@ void MainComponent::onRemoveSlot(int idx) {
 
     juce::AlertWindow::showOkCancelBox(
         juce::AlertWindow::QuestionIcon,
-        "Remove slot",
+        "Remove stimulus",
         "Remove '" + juce::String(experiment_.slots[static_cast<size_t>(idx)].name) +
             "'? This cannot be undone.",
         "Remove", "Cancel", this,
@@ -427,6 +992,7 @@ void MainComponent::onRemoveSlot(int idx) {
             const int n = static_cast<int>(experiment_.slots.size());
             const int new_sel = (n == 0) ? -1 : std::min(idx, n - 1);
             list_panel_.refresh();
+            room_panel_.refresh();
             selectSlot(new_sel);
             updateStatusCounts();
             updateMemoryLabel();
@@ -462,6 +1028,7 @@ void MainComponent::onDuplicateSlot(int idx) {
                              std::move(copy));
     orchestrator_.resyncSlotCount();
     list_panel_.refresh();
+    room_panel_.refresh();
     selectSlot(idx + 1);
     updateStatusCounts();
     updateRenderAllButton();
@@ -482,6 +1049,7 @@ void MainComponent::onReorder(int from, int to) {
     orchestrator_.resyncSlotCount();
     const int new_sel = insert_pos;
     list_panel_.refresh();
+    room_panel_.refresh();   // the first slot, the room's reference, may have changed
     selectSlot(new_sel);
     updateStatusCounts();
     markDirty();
@@ -491,8 +1059,8 @@ void MainComponent::onRenameSlot(int idx) {
     if (idx < 0 || idx >= static_cast<int>(experiment_.slots.size())) return;
 
     auto* aw = new juce::AlertWindow(
-        "Rename slot",
-        "Enter a new name for this slot:",
+        "Rename stimulus",
+        "Enter a new name for this stimulus:",
         juce::AlertWindow::QuestionIcon);
     aw->addTextEditor(
         "name",
@@ -512,6 +1080,7 @@ void MainComponent::onRenameSlot(int idx) {
                         experiment_.slots[static_cast<size_t>(idx)].name =
                             new_name.toStdString();
                         list_panel_.refresh();
+                        props_panel_.refreshFromSlot();
                         markDirty();
                     }
                 }
@@ -541,111 +1110,39 @@ void MainComponent::onSlotEdited() {
     markDirty();
 }
 
+// The room page changed the room on every slot: the ones it changed are
+// stale, and the selected slot's panel reads the room again (the pad's
+// loudspeakers, the level's unit).
+void MainComponent::onRoomEdited() {
+    room_device_outputs_ = -1;   // the room's loudspeakers may have changed
+    orchestrator_.resyncSlotCount();
+    list_panel_.refresh();
+    selectSlot(current_slot_index_);
+    updateStatusCounts();
+    updateRenderAllButton();
+    updatePlaybackButtons();
+    markDirty();
+}
+
+// The room page's two files, the layout and the calibration: written to
+// the first slot, then to all.
 void MainComponent::onBrowseField(SlotPropertiesPanel::BrowseField field) {
-    if (current_slot_index_ < 0 ||
-        current_slot_index_ >= static_cast<int>(experiment_.slots.size())) return;
     using F = SlotPropertiesPanel::BrowseField;
-
-    juce::String title;
-    juce::String filter;
-    switch (field) {
-        case F::IR:          title = "Select IR (.wav, B-Format)";      filter = "*.wav"; break;
-        case F::Layout:      title = "Select layout (.json)";           filter = "*.json"; break;
-        case F::Calibration: title = "Select calibration (.json)";      filter = "*.json"; break;
-        case F::Signal:
-            title = "Select signal (mono)";
-            filter = iceberg::juce_app::audio::signal_file_wildcard();
-            break;
-    }
-
+    if (experiment_.slots.empty() || (field != F::Layout && field != F::Calibration)) return;
+    const bool layout = field == F::Layout;
     active_chooser_ = std::make_unique<juce::FileChooser>(
-        title, juce::File{}, filter);
-    const auto flags = juce::FileBrowserComponent::openMode |
-                       juce::FileBrowserComponent::canSelectFiles;
-    const int idx_capture = current_slot_index_;
-    active_chooser_->launchAsync(flags,
-        [this, field, idx_capture](const juce::FileChooser& fc) {
+        layout ? "Select layout (.json)" : "Select calibration (.json)", juce::File{}, "*.json");
+    active_chooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this, layout](const juce::FileChooser& fc) {
             const auto file = fc.getResult();
-            if (file == juce::File{}) return;
-            if (idx_capture < 0 ||
-                idx_capture >= static_cast<int>(experiment_.slots.size())) return;
+            if (file == juce::File{} || experiment_.slots.empty()) return;
+            auto& slot = experiment_.slots.front();
             const std::string p = file.getFullPathName().toStdString();
-
-            // Open IR / Signal once, fail gracefully on read error. Only
-            // the IR fixes the experiment's rate (a render comes out at
-            // its IR's rate; a signal at another rate is resampled to
-            // it), so only an IR browse is checked across slots.
-            int signal_n_ch = 1;  // populated when field == Signal
-            if (field == F::IR || field == F::Signal) {
-                double new_fs = 0.0;
-                try {
-                    const auto sig = field == F::Signal
-                                         ? iceberg::juce_app::audio::load_signal_file(p)
-                                         : iceberg::io::load_wav(p);
-                    new_fs = sig.sample_rate;
-                    signal_n_ch = static_cast<int>(sig.samples.cols());
-                } catch (const std::exception& e) {
-                    juce::AlertWindow::showMessageBoxAsync(
-                        juce::AlertWindow::WarningIcon,
-                        "Cannot read file",
-                        juce::String(e.what()));
-                    return;
-                }
-
-                const auto exp_fs =
-                    iceberg::juce_app::RenderOrchestrator::
-                        getExperimentSampleRate(experiment_, idx_capture);
-                if (field == F::IR && exp_fs &&
-                    std::abs(*exp_fs - new_fs) > 0.5) {
-                    juce::AlertWindow::showMessageBoxAsync(
-                        juce::AlertWindow::WarningIcon,
-                        "Sample rate mismatch",
-                        "The experiment's IRs are at " +
-                            juce::String(*exp_fs, 0) +
-                            " Hz; the selected IR is at " +
-                            juce::String(new_fs, 0) +
-                            " Hz. All slots play on one device, so "
-                            "their IRs must share a rate.");
-                    return;
-                }
-            }
-
-            // Signal must be mono;
-            // if user picked a multi-channel file, ask before
-            // accepting (only channel 0 is used downstream).
-            auto applyPath = [this, field, idx_capture, p]() {
-                if (idx_capture < 0 ||
-                    idx_capture >= static_cast<int>(experiment_.slots.size()))
-                    return;
-                auto& slot = experiment_.slots[
-                    static_cast<size_t>(idx_capture)];
-                switch (field) {
-                    case F::IR:          slot.ir_path = p;     break;
-                    case F::Layout:      slot.layout_path = p; break;
-                    case F::Calibration: slot.cal_path = p;    break;
-                    case F::Signal:      slot.signal_path = p; break;
-                }
-                slot.is_stale = true;
-                onSlotEdited();
-                selectSlot(idx_capture);
-            };
-
-            if (field == F::Signal && signal_n_ch > 1) {
-                juce::AlertWindow::showOkCancelBox(
-                    juce::AlertWindow::QuestionIcon,
-                    "Signal is multi-channel",
-                    "Signal has " + juce::String(signal_n_ch) +
-                        " channels. Only channel 0 will be used. "
-                        "Continue?",
-                    "Use channel 0", "Cancel", this,
-                    juce::ModalCallbackFunction::create(
-                        [applyPath](int result) {
-                            if (result == 1) applyPath();
-                        }));
-                return;
-            }
-
-            applyPath();
+            if (layout) slot.layout_path = p;
+            else        slot.cal_path = p;
+            slot.is_stale = true;
+            room_panel_.applyToAll();
         });
 }
 
@@ -653,10 +1150,10 @@ void MainComponent::onRenderThisSlot() {
     if (current_slot_index_ < 0) return;
 
     // SPL mode requires a calibration JSON. Modal warning
-    // before render kick-off so the user can either Browse a cal or
+    // before render kick-off so the user can either choose one in Room or
     // switch back to full scale. Avoids a silent error in the
     // status bar for the single-slot interactive path. Batch
-    // (Render All Stale) emits the orchestrator's runtime_error
+    // (Render all) emits the orchestrator's runtime_error
     // through the status bar.
     const auto& slot =
         experiment_.slots[static_cast<size_t>(current_slot_index_)];
@@ -664,9 +1161,8 @@ void MainComponent::onRenderThisSlot() {
         juce::AlertWindow::showMessageBoxAsync(
             juce::AlertWindow::WarningIcon,
             "Calibration required",
-            "'Use full scale' is OFF for this slot, but no "
-            "calibration JSON has been selected. Browse a cal file "
-            "or switch back to full scale mode.");
+            "The room has 'Use full scale' off, but no calibration file "
+            "is selected. Choose one in Room, or switch full scale back on.");
         return;
     }
 
@@ -732,7 +1228,7 @@ void MainComponent::onRenderStateChanged(
             status_bar_.setMessage(
                 juce::String::fromUTF8(s.name.c_str()) + ": " +
                 juce::String(static_cast<int>(s.render_notices.size())) +
-                " render notice(s), see Last render in the slot panel.");
+                " render notice(s), see Last render on the Stimuli page.");
         }
     }
     list_panel_.refresh();
@@ -752,6 +1248,7 @@ void MainComponent::updateStatusCounts() {
     }
     const int n = static_cast<int>(experiment_.slots.size());
     status_bar_.setRenderCounts(ready, n, stale);
+    updateSessionChecks();
 }
 
 void MainComponent::updateMemoryLabel() {
@@ -759,7 +1256,7 @@ void MainComponent::updateMemoryLabel() {
         static_cast<double>(orchestrator_.getCurrentBufferRamBytes()) /
         kBytesPerGB;
     memory_label_.setText(
-        "Buffers: " + juce::String(used_gb, 2) + " / " +
+        "Memory " + juce::String(used_gb, 2) + " / " +
             juce::String(orchestrator_.getMemoryBudgetGB(), 1) + " GB",
         juce::dontSendNotification);
 }
@@ -770,8 +1267,7 @@ void MainComponent::updateRenderAllButton() {
         return;
     }
     const int n_stale = orchestrator_.getStaleCount();
-    render_all_btn_.setButtonText(
-        "Render All Stale (" + juce::String(n_stale) + ")");
+    render_all_btn_.setButtonText("Render all (" + juce::String(n_stale) + ")");
     render_all_btn_.setEnabled(n_stale > 0);
 }
 
@@ -947,7 +1443,6 @@ void MainComponent::onPlayTrajectory() {
 
 void MainComponent::onLiveToggleChanged() {
     const bool on = live_btn_.getToggleState();
-    live_btn_.setButtonText(on ? "Live (ON)" : "Live (OFF)");
     if (!on && player_.isLive()) onStop();
     props_panel_.setLiveMode(on);
 }
@@ -960,6 +1455,7 @@ void MainComponent::onPlaySequence() {
 
 void MainComponent::onStop() {
     player_.stop();
+    room_panel_.setTesting(-1);
     list_panel_.setCurrentlyPlayingIndex(-1);
     status_bar_.setPlaybackStatus("");
     updatePlaybackButtons();
@@ -970,27 +1466,10 @@ void MainComponent::onNext() {
     updatePlaybackButtons();
 }
 
-void MainComponent::onWaitToggleChanged() {
-    experiment_.play_options.wait_between_slots =
-        wait_toggle_.getToggleState();
+void MainComponent::onWaitChanged(bool wait_between, double seconds) {
+    experiment_.play_options.wait_between_slots = wait_between;
+    experiment_.play_options.wait_seconds = seconds;
     markDirty();
-}
-
-void MainComponent::onWaitSliderChanged() {
-    experiment_.play_options.wait_seconds = wait_slider_.getValue();
-    markDirty();
-}
-
-void MainComponent::onPrepToggleChanged() {
-    const bool on = prep_btn_.getToggleState();
-    experiment_.play_options.preparation_mode = on;
-    refreshPrepButtonAppearance();
-    markDirty();
-}
-
-void MainComponent::refreshPrepButtonAppearance() {
-    const bool on = prep_btn_.getToggleState();
-    prep_btn_.setButtonText(on ? "Prep mode (ON)" : "Prep mode (OFF)");
 }
 
 // ============ Dirty tracking + window title ===========================
@@ -1114,6 +1593,69 @@ void MainComponent::onOpenExperiment() {
     });
 }
 
+// The example: a phrase of speech in three simulated rooms, and once round
+// the listener. Its audio is built into the app (examples/audio) and written
+// beside the settings file, where the experiment's stimuli point; the
+// experiment itself is untitled until saved.
+void MainComponent::onOpenExample() {
+    promptIfDirty([this](bool proceed) {
+        if (!proceed) return;
+        const juce::File folder =
+            props_.getUserSettings()->getFile().getParentDirectory().getChildFile("Example");
+        struct Audio { const char* name; const char* data; int size; };
+        const Audio audio[] = {
+            {"speech.wav", ExampleAudio::speech_wav, ExampleAudio::speech_wavSize},
+            {"room_anechoic.wav", ExampleAudio::room_anechoic_wav,
+             ExampleAudio::room_anechoic_wavSize},
+            {"room_rt05.wav", ExampleAudio::room_rt05_wav, ExampleAudio::room_rt05_wavSize},
+            {"room_rt11.wav", ExampleAudio::room_rt11_wav, ExampleAudio::room_rt11_wavSize},
+        };
+        for (const Audio& a : audio) {
+            const juce::File file = folder.getChildFile(a.name);
+            if (file.getSize() == a.size) continue;   // written before
+            if (!folder.createDirectory() ||
+                !file.replaceWithData(a.data, static_cast<size_t>(a.size))) {
+                status_bar_.setError("The example could not be written to " +
+                                     folder.getFullPathName());
+                return;
+            }
+        }
+        auto path = [&folder](const char* name) {
+            return folder.getChildFile(name).getFullPathName().toStdString();
+        };
+
+        player_.stop();
+        orchestrator_.cancelAll();
+        experiment_ = iceberg::experiment::Experiment{};
+        experiment_.name = "Example";
+        struct Stimulus { const char* name; const char* room; double angle; bool anechoic; };
+        const Stimulus stimuli[] = {
+            {"Front, no reverberation", "room_anechoic.wav", 0.0, true},
+            {"Left 60 deg, RT 0.5 s", "room_rt05.wav", 60.0, false},
+            {"Behind 210 deg, RT 1.1 s", "room_rt11.wav", 210.0, false},
+            {"Once round, RT 0.5 s", "room_rt05.wav", 0.0, false},
+        };
+        int number = 0;
+        for (const Stimulus& s : stimuli) {
+            iceberg::experiment::Slot slot = makeDefaultSlot(++number);
+            slot.name = s.name;
+            slot.signal_path = path("speech.wav");
+            slot.ir_path = path(s.room);
+            slot.source_angle_deg = s.angle;
+            // Iceberg MATLAB renders its anechoic IR with anechoicSpecialCase.
+            slot.anechoic_special_case = s.anechoic;
+            experiment_.slots.push_back(std::move(slot));
+        }
+        // The last one also has a movement: a full turn in 4.5 s.
+        experiment_.slots.back().trajectory = {{0.0, 0.0}, {4.5, 360.0}};
+        experiment_path_.clear();
+        rebuildAfterExperimentLoad();
+        clearDirty();
+        status_bar_.setError("");
+        showPage(Page::Stimuli);
+    });
+}
+
 void MainComponent::onSaveExperiment() {
     if (experiment_path_.isEmpty()) {
         onSaveExperimentAs();
@@ -1180,16 +1722,19 @@ void MainComponent::rebuildAfterExperimentLoad() {
     orchestrator_.setExperiment(&experiment_);
     player_.setExperiment(&experiment_);
     list_panel_.setExperiment(&experiment_);
+    room_panel_.setExperiment(&experiment_);
+    signal_files_.clear();
+    ir_files_.clear();
+    syncFileLists();
 
     // Restore play_options to UI controls.
-    wait_toggle_.setToggleState(
-        experiment_.play_options.wait_between_slots,
-        juce::dontSendNotification);
-    wait_slider_.setValue(experiment_.play_options.wait_seconds,
-                          juce::dontSendNotification);
-    prep_btn_.setToggleState(experiment_.play_options.preparation_mode,
-                             juce::dontSendNotification);
-    refreshPrepButtonAppearance();
+    session_panel_.setWait(experiment_.play_options.wait_between_slots,
+                           experiment_.play_options.wait_seconds);
+    // Binaural is the session's: it stays on across a load.
+    if (output_ != Output::Binaural) {
+        setOutput(experiment_.play_options.preparation_mode ? Output::Stereo
+                                                            : Output::Loudspeakers, false);
+    }
 
     const int sel = experiment_.slots.empty() ? -1 : 0;
     current_slot_index_ = sel;
@@ -1384,12 +1929,13 @@ juce::PopupMenu MainComponent::MainMenu::getMenuForIndex(
     if (idx == 0) {
         m.addItem(1, "New Experiment");
         m.addItem(2, "Open Experiment...");
+        m.addItem(7, "Open Example");
         m.addSeparator();
         m.addItem(3, "Save", !owner_.experiment_.slots.empty());
         m.addItem(4, "Save As...");
         m.addSeparator();
-        m.addItem(5, "Export Slot Render (WAV)...", owner_.canExportWav(false));
-        m.addItem(6, "Export Trajectory Render (WAV)...", owner_.canExportWav(true));
+        m.addItem(5, "Export Stimulus Render (WAV)...", owner_.canExportWav(false));
+        m.addItem(6, "Export Movement Render (WAV)...", owner_.canExportWav(true));
         m.addSeparator();
         juce::PopupMenu recent;
         const int n = owner_.recent_files_.getNumFiles();
@@ -1402,7 +1948,7 @@ juce::PopupMenu MainComponent::MainMenu::getMenuForIndex(
         m.addSubMenu("Recent Experiments", recent, n > 0 || true);
         // (Quit is provided by the system app menu on macOS.)
     } else if (idx == 1) {
-        m.addItem(50, "Render All Stale",
+        m.addItem(50, "Render All Changed Stimuli",
                   owner_.orchestrator_.getStaleCount() > 0);
         m.addItem(51, "Clear All Buffers",
                   owner_.orchestrator_.getCurrentBufferRamBytes() > 0);
@@ -1429,6 +1975,7 @@ void MainComponent::MainMenu::menuItemSelected(int item_id, int /*top*/) {
         case 4:  owner_.onSaveExperimentAs();   break;
         case 5:  owner_.onExportWav(false);     break;
         case 6:  owner_.onExportWav(true);      break;
+        case 7:  owner_.onOpenExample();        break;
         case 50: owner_.onRenderAllStaleToggle(); break;
         case 51: owner_.onClearAllBuffers();    break;
         case 52: owner_.onAudioSettings();      break;
@@ -1456,9 +2003,14 @@ bool MainComponent::anyRenderedSlot() const {
 void MainComponent::updatePlaybackButtons() {
     const bool playing = player_.isPlaying();
     const bool waiting = player_.isWaitingForNext();
-    play_seq_btn_.setEnabled(!playing && !waiting && anyRenderedSlot());
+    session_panel_.setTransport(!playing && !waiting && anyRenderedSlot(), playing || waiting,
+                                waiting);
     stop_btn_   .setEnabled(playing || waiting);
-    next_btn_   .setVisible(waiting);
+    // Next takes its place in the top bar only while the sequence waits.
+    if (next_btn_.isVisible() != waiting) {
+        next_btn_.setVisible(waiting);
+        resized();
+    }
     next_btn_   .setEnabled(waiting);
 }
 
@@ -1484,7 +2036,7 @@ void MainComponent::updatePlaybackStatus() {
         return juce::String(m) + ":" +
                (s < 10 ? "0" : "") + juce::String(s);
     };
-    juce::String name = "Slot " + juce::String(idx);
+    juce::String name = "Stimulus " + juce::String(idx + 1);
     if (idx >= 0 && idx < static_cast<int>(experiment_.slots.size())) {
         name = juce::String(experiment_.slots[static_cast<size_t>(idx)].name);
     }

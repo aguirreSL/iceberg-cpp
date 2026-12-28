@@ -355,6 +355,48 @@ TEST_F(ExperimentLoaderTest, RoundTripTrajectory) {
     EXPECT_TRUE(loaded.slots[1].trajectory.empty());
 }
 
+// === Schema 1.5: the experiment's listed files =============================
+
+// The experiment's two file lists, two signals and one impulse response, are
+// saved and loaded back in the order given. A listed file used by no slot (the
+// second signal) must be kept, and the slot's own paths must not change.
+TEST_F(ExperimentLoaderTest, RoundTripListedFiles) {
+    exp::Experiment original;
+    original.slots = {make_slot("Only", 0.0, 80.0)};
+    original.signal_files = {"/signals/speech.wav", "/signals/noise.wav"};
+    original.ir_files = {"/irs/room_05.wav"};
+    exp::save_experiment(path_, original);
+    const auto loaded = exp::load_experiment(path_);
+    EXPECT_EQ(loaded.signal_files, original.signal_files);
+    EXPECT_EQ(loaded.ir_files, original.ir_files);
+    ASSERT_EQ(loaded.slots.size(), 1u);
+    EXPECT_EQ(loaded.slots[0].signal_path, original.slots[0].signal_path);
+    EXPECT_EQ(loaded.slots[0].ir_path, original.slots[0].ir_path);
+}
+
+// A schema 1.4 file, which has neither list, loads with both empty. A list
+// that is not an array of strings ("signal_files" as a number, "ir_files"
+// holding a number) must be rejected with std::runtime_error.
+TEST_F(ExperimentLoaderTest, ListedFilesAbsentOrMalformed) {
+    const std::string head =
+        R"({"version":"1.4","name":"x","play_options":)"
+        R"({"wait_between_slots":true,"wait_seconds":0},"slots":[])";
+    {
+        std::ofstream out(path_);
+        out << head << "}";
+    }
+    const auto loaded = exp::load_experiment(path_);
+    EXPECT_TRUE(loaded.signal_files.empty());
+    EXPECT_TRUE(loaded.ir_files.empty());
+    for (const char* bad : {R"(,"signal_files":3})", R"(,"ir_files":["/a.wav",3]})"}) {
+        {
+            std::ofstream out(path_);
+            out << head << bad;
+        }
+        EXPECT_THROW(exp::load_experiment(path_), std::runtime_error) << bad;
+    }
+}
+
 // Four malformed trajectories in a schema 1.4 file must each be rejected with
 // std::runtime_error: a repeated time (0 s twice), a point of three numbers, a
 // negative time, and a string in place of the array of points.
